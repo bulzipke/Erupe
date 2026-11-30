@@ -86,7 +86,47 @@ func (r *APICharacterRepository) GetForUser(ctx context.Context, userID uint32) 
 	if err := r.loadLauncherFriends(ctx, userID, characters); err != nil {
 		return nil, err
 	}
+	if err := r.loadLauncherGuildmates(ctx, userID, characters); err != nil {
+		return nil, err
+	}
 	return characters, nil
+}
+
+func (r *APICharacterRepository) loadLauncherGuildmates(ctx context.Context, userID uint32, characters []Character) error {
+	byID := make(map[uint32]*Character, len(characters))
+	for i := range characters {
+		characters[i].Guildmates = []LauncherFriend{}
+		byID[characters[i].ID] = &characters[i]
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT owner.id, member.id, member.name
+		FROM characters owner
+		JOIN guild_characters membership ON membership.character_id = owner.id
+		CROSS JOIN LATERAL (
+			SELECT c.id, c.name, g.order_index
+			FROM guild_characters g JOIN characters c ON c.id = g.character_id
+			WHERE g.guild_id = membership.guild_id AND c.id <> owner.id
+				AND NOT c.deleted AND NOT c.is_new_character
+			ORDER BY g.order_index, c.id LIMIT 65
+		) member
+		WHERE owner.user_id = $1 AND NOT owner.deleted AND NOT owner.is_new_character
+		ORDER BY owner.id, member.order_index, member.id`, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var owner uint32
+		var member LauncherFriend
+		if err := rows.Scan(&owner, &member.ID, &member.Name); err != nil {
+			return err
+		}
+		if character := byID[owner]; character != nil {
+			copy(member.EncodedName[:], stringsupport.PaddedString(member.Name, 16, true))
+			character.Guildmates = append(character.Guildmates, member)
+		}
+	}
+	return rows.Err()
 }
 
 func (r *APICharacterRepository) loadLauncherFriends(ctx context.Context, userID uint32, characters []Character) error {
@@ -120,6 +160,7 @@ func (r *APICharacterRepository) loadLauncherFriends(ctx context.Context, userID
 		if character == nil || len(character.Friends) >= maxLauncherFriends {
 			continue
 		}
+		friend.Name = name
 		copy(friend.EncodedName[:], stringsupport.PaddedString(name, uint(len(friend.EncodedName)), true))
 		character.Friends = append(character.Friends, friend)
 	}

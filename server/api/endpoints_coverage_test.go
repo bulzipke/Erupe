@@ -323,6 +323,13 @@ func TestCreateCharacterEndpoint_Success(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200", rec.Code)
 	}
+	var character Character
+	if err := json.Unmarshal(rec.Body.Bytes(), &character); err != nil {
+		t.Fatal(err)
+	}
+	if character.Guildmates == nil || len(character.Guildmates) != 0 {
+		t.Errorf("new character guildmates = %#v, want an empty list", character.Guildmates)
+	}
 }
 
 func TestCreateCharacterEndpoint_InvalidToken(t *testing.T) {
