@@ -430,10 +430,10 @@ func finalizeRuntimeLogout(s *Session) {
 			empty := len(stage.clients) == 0 && len(stage.reservedClientSlots) == 0
 			// Another host's transient stage is left alone right after its creation (stageEmptyGrace):
 			// its reservation may still be on the way. See destructEmptyStages.
-			fresh := !stage.createdAt.IsZero() && now.Sub(stage.createdAt) < stageEmptyGrace
+			protected := now.Before(stage.emptyGraceUntil)
 			transient := stageKind(id) == "Qs" || stageKind(id) == "Ms" ||
 				stageKind(id) == "Gs" || stageKind(id) == "Ls"
-			if empty && (wasHost || (transient && !fresh)) {
+			if empty && (wasHost || (transient && !protected)) {
 				s.server.stages.CompareAndDelete(id, stage)
 			}
 			stage.Unlock()

@@ -119,9 +119,8 @@ type Stage struct {
 	password   string
 	locked     bool
 
-	// createdAt keeps a just-created stage out of destructEmptyStages for stageEmptyGrace:
-	// the host reserves its slot only after MSG_SYS_CREATE_STAGE has been acknowledged.
-	createdAt time.Time
+	// emptyGraceUntil protects a new stage while its host is about to reserve or enter it.
+	emptyGraceUntil time.Time
 }
 
 func newTowerGuardianRunID() string {
@@ -143,7 +142,7 @@ func NewStage(ID string) *Stage {
 		objectIndex:         0,
 		rawBinaryData:       make(map[stageBinaryKey][]byte),
 		maxPlayers:          127,
-		createdAt:           time.Now(),
+		emptyGraceUntil:     time.Now().Add(stageEmptyGrace),
 	}
 	return s
 }

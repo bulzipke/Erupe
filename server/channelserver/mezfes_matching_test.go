@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"erupe-ce/common/byteframe"
+	"erupe-ce/common/stringstack"
 	cfg "erupe-ce/config"
 	"erupe-ce/network/mhfpacket"
 )
@@ -109,6 +110,54 @@ func TestMezFesMatchingJoinsExistingRecruitment(t *testing.T) {
 				t.Fatal("room did not accept four players")
 			}
 			assertMezFesSearchEmpty(t, setupTransitSession(50, searchChannel, remoteIP), wire[10:])
+		})
+	}
+}
+
+func TestMezFesRoomCanBeRecreatedAfterGuestsLeaveLast(t *testing.T) {
+	for _, stageID := range []string{"sl2Ls463p1a0u0", "sl2Ls465p1a0u0"} {
+		t.Run(stageID, func(t *testing.T) {
+			channel := setupTransitServer()
+			channel.worldType = 6
+			channel.erupeConfig.RealClientMode = cfg.ZZ
+			host := setupTransitSession(10, channel, "127.0.0.1")
+			guest := setupTransitSession(20, channel, "127.0.0.1")
+			host.stageMoveStack = stringstack.New()
+			guest.stageMoveStack = stringstack.New()
+			const plazaID = "sl1Ns462p0a0u0"
+			if !doStageTransfer(host, 0, plazaID) || !doStageTransfer(guest, 0, plazaID) {
+				t.Fatal("participants could not enter the MezFes plaza")
+			}
+
+			create := &mhfpacket.MsgSysCreateStage{StageID: stageID, PlayerCount: 4}
+			handleMsgSysCreateStage(host, create)
+			destructEmptyStages(guest)
+			room, ok := channel.stages.Get(stageID)
+			if !ok {
+				t.Fatal("new room was swept before its host could enter")
+			}
+
+			enter := &mhfpacket.MsgSysEnterStage{StageID: stageID}
+			handleMsgSysEnterStage(host, enter)
+			handleMsgSysEnterStage(guest, enter)
+			if host.stage != room || guest.stage != room {
+				t.Fatal("participants did not enter the room")
+			}
+
+			back := &mhfpacket.MsgSysBackStage{}
+			handleMsgSysBackStage(host, back)
+			if current, ok := channel.stages.Get(stageID); !ok || current != room {
+				t.Fatal("room was removed while a guest was still in it")
+			}
+			handleMsgSysBackStage(guest, back)
+			if host.stage.id != plazaID || guest.stage.id != plazaID {
+				t.Fatal("participants did not return to the plaza")
+			}
+
+			handleMsgSysCreateStage(host, create)
+			if replacement, ok := channel.stages.Get(stageID); !ok || replacement == room {
+				t.Fatal("the host could not immediately create a new room with the same stage ID")
+			}
 		})
 	}
 }

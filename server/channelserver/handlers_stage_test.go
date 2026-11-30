@@ -75,20 +75,20 @@ func TestDestructEmptyStagesKeepsFreshStageOfAnotherHost(t *testing.T) {
 	}
 
 	stage.Lock()
-	stage.createdAt = time.Now().Add(-stageEmptyGrace - time.Second)
+	stage.emptyGraceUntil = time.Now().Add(-time.Second)
 	stage.Unlock()
 	destructEmptyStages(other)
 	if _, ok := server.stages.Get(stage.id); ok {
 		t.Fatal("an empty transient stage older than the grace period must still be swept")
 	}
 
-	// a stage without a creation time (older code paths, tests) is swept as before
+	// A stage with no active grace period can be swept immediately.
 	legacy := NewStage("sl2Qs200p0a3u0")
-	legacy.createdAt = time.Time{}
+	legacy.emptyGraceUntil = time.Time{}
 	server.stages.Store(legacy.id, legacy)
 	destructEmptyStages(other)
 	if _, ok := server.stages.Get(legacy.id); ok {
-		t.Fatal("a stage without a creation time must be swept as before")
+		t.Fatal("a stage with no grace deadline must be swept immediately")
 	}
 }
 

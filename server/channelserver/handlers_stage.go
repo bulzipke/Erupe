@@ -210,6 +210,10 @@ func doStageTransfer(s *Session, ackHandle uint32, stageID string) bool {
 	}
 	stage.clients[s] = s.charID
 	delete(stage.reservedClientSlots, s.charID)
+	if mezFesRoom {
+		// The group room has been used. Let the last player to leave retire it immediately.
+		stage.emptyGraceUntil = time.Time{}
+	}
 	updateQuestPartyTrackingLocked(stage, s, alreadyClient)
 	stage.Unlock()
 
@@ -444,8 +448,8 @@ func destructEmptyStages(s *Session) {
 		stage.Lock()
 		transient := kind == "Qs" || kind == "Ms" || kind == "Gs" || kind == "Ls"
 		isEmpty := len(stage.reservedClientSlots) == 0 && len(stage.clients) == 0
-		fresh := !stage.createdAt.IsZero() && now.Sub(stage.createdAt) < stageEmptyGrace
-		deleted := isEmpty && transient && !fresh && s.server.stages.CompareAndDelete(id, stage)
+		protected := now.Before(stage.emptyGraceUntil)
+		deleted := isEmpty && transient && !protected && s.server.stages.CompareAndDelete(id, stage)
 		stage.Unlock()
 
 		if deleted {

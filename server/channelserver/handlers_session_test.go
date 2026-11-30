@@ -1795,7 +1795,7 @@ func TestLogoutPlayer_KeepsFreshStageOfAnotherHost(t *testing.T) {
 	server.stages.Store(fresh.id, fresh)
 	aged := NewStage("sl2Qs200p0a3u0")
 	aged.host = host
-	aged.createdAt = time.Now().Add(-stageEmptyGrace - time.Second)
+	aged.emptyGraceUntil = time.Now().Add(-time.Second)
 	server.stages.Store(aged.id, aged)
 
 	session, _ := setupLogoutSession(0, server)
