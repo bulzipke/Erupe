@@ -20,7 +20,6 @@ const mezWeeklyWalletRequest uint32 = 0xff4e0000
 const mezWalletCap = 9_999_999
 const mezLegacyWalletLimit = 25_000
 const mezMaxWeeklyGP = 45_000
-const mezNonparticipantNotice = "메제포르타 페스타 정산이 종료됐습니다. 참여 시 대량의 길드 공헌 포인트를 얻을 수 있습니다."
 
 var errMezWalletFull = errors.New("insufficient room for the full MezFes reward")
 
@@ -185,47 +184,6 @@ func (s *Session) sendMezLoginNotice() {
 	}
 }
 
-func (s *Session) sendMezNonparticipantNotice(ctx context.Context, now time.Time) {
-	if !s.mezChatReady || !s.mezWalletLoaded {
-		return
-	}
-	start := mezWeekStart(now).Add(-mezWeek)
-	if s.mezNoticeChecked.Equal(start) {
-		return
-	}
-	var outcome struct{ Settled, Claimed bool }
-	err := s.server.db.GetContext(ctx, &outcome, `WITH closed_round AS (
-		SELECT week_start, notify_nonparticipants FROM mezfes_settlements WHERE week_start=$1
-	), receipt AS (
-		INSERT INTO mezfes_weekly_notices (week_start, character_id)
-		SELECT week_start,$2 FROM closed_round
-		WHERE notify_nonparticipants AND clock_timestamp() < $3
-		  AND NOT EXISTS (SELECT 1 FROM mezfes_weekly_awards WHERE week_start=$1 AND character_id=$2)
-		ON CONFLICT DO NOTHING RETURNING 1
-	)
-	SELECT EXISTS (SELECT 1 FROM closed_round) AS settled, EXISTS (SELECT 1 FROM receipt) AS claimed`,
-		start, s.charID, start.Add(2*mezWeek))
-	if err != nil {
-		s.logger.Warn("Failed to check MezFes settlement notice", zap.Error(err))
-		return
-	}
-	if outcome.Settled {
-		s.mezNoticeChecked = start
-	}
-	if outcome.Claimed {
-		sendServerChatMessages(s, []string{mezNonparticipantNotice})
-	}
-}
-
-func (s *Session) sendMezLoginNotices() {
-	s.sendMezLoginNotice()
-	if s.mezChatReady && s.mezWalletLoaded {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		s.sendMezNonparticipantNotice(ctx, TimeAdjusted())
-	}
-}
-
 // Reuse the buffered request used by other custom in-game listings. A
 // read-only booth request does not consume a reward.
 func handleMezWeekly(s *Session, p *mhfpacket.MsgMhfEnumerateItem) {
@@ -296,9 +254,6 @@ func handleMezWeekly(s *Session, p *mhfpacket.MsgMhfEnumerateItem) {
 		return
 	}
 	doAckBufSucceed(s, p.AckHandle, b.Data())
-	if walletRoom >= 0 {
-		s.sendMezNonparticipantNotice(ctx, now)
-	}
 	if confirm && len(s.mezNotice) > 0 {
 		sendServerChatMessages(s, s.mezNotice)
 		s.mezNotice = nil

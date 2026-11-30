@@ -139,7 +139,7 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 	}
 	login()
 	offline.mezChatReady = true
-	offline.sendMezLoginNotices()
+	offline.sendMezLoginNotice()
 	if !bytes.Contains((<-offline.sendPackets).data, stringsupport.UTF8ToSJIS("울키 새총")) {
 		t.Fatal("missing login chat")
 	}
@@ -148,8 +148,7 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 		t.Fatal("duplicate login chat")
 	}
 
-	// The same one-time notice goes to an online character and to a
-	// nonparticipant who first logs in after settlement.
+	// Characters who did not participate receive no settlement chat.
 	for _, online := range []bool{true, false} {
 		name := "DidNotPlay"
 		if online {
@@ -170,22 +169,10 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 				t.Fatal("notice sent before chat is ready")
 			}
 			idle.mezChatReady = true
-			idle.sendMezLoginNotices()
+			idle.sendMezLoginNotice()
 		}
-		select {
-		case notice := <-idle.sendPackets:
-			if !bytes.Contains(notice.data, stringsupport.UTF8ToSJIS(mezNonparticipantNotice)) {
-				t.Fatal("incorrect settlement notice")
-			}
-		default:
-			t.Fatal("missing settlement notice")
-		}
-		reconnect := createMockSession(id, server)
-		reconnect.userID = uid
-		reconnect.mezWalletLoaded, reconnect.mezChatReady = true, true
-		wallet(reconnect, mezMaxWeeklyGP)
-		if len(reconnect.sendPackets) != 0 {
-			t.Fatal("duplicate notice on reconnect")
+		if len(idle.sendPackets) != 0 {
+			t.Fatalf("character %s received unexpected settlement chat", name)
 		}
 	}
 }

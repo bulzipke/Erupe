@@ -397,7 +397,7 @@ func doStageTransfer(s *Session, ackHandle uint32, stageID string) bool {
 	s.startDashboardCoinNotices()
 	if !s.mezChatReady {
 		s.mezChatReady = true
-		s.sendMezLoginNotices()
+		s.sendMezLoginNotice()
 	}
 	// Queue every transition packet before the database write, so statistics
 	// cannot hold up the client's stage transition.

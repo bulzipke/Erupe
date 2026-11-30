@@ -335,7 +335,7 @@ func handleMsgMhfReadMercenaryW(s *Session, p mhfpacket.MHFPacket) {
 				s.mezWalletLoaded = true
 				gcpErr = nil
 				s.mezLoginNotice, _ = mezAwardNotice(awards)
-				defer s.sendMezLoginNotices()
+				defer s.sendMezLoginNotice()
 			} else {
 				gcp, gcpErr = readCharacterInt(s, "gcp")
 				gcp = max(0, gcp-s.mezUnseenGP)
