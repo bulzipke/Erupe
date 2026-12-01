@@ -214,7 +214,11 @@ func handleMsgSysLogin(s *Session, p mhfpacket.MHFPacket) {
 	updateRights(s)
 	s.startDailyStamps()
 
-	s.server.BroadcastMHF(&mhfpacket.MsgSysInsertUser{CharID: s.charID}, s)
+	if s.server.usesChannelPresence() {
+		s.server.presence.login(s)
+	} else {
+		s.server.BroadcastMHF(&mhfpacket.MsgSysInsertUser{CharID: s.charID}, s)
+	}
 }
 
 func handleMsgSysLogout(s *Session, p mhfpacket.MHFPacket) {
@@ -362,6 +366,9 @@ func logoutPlayer(s *Session) {
 					zap.ByteString("stack", debug.Stack()))
 			}
 		}()
+		if s.server != nil && s.server.usesChannelPresence() {
+			s.server.presence.leave(s)
+		}
 		s.waitDailyCoins()
 		s.waitCafeBonus()
 		s.waitDashboardCoinNotices()
@@ -634,9 +641,9 @@ func logoutPlayerOnce(s *Session) {
 	}
 
 	// Broadcast user deletion and final cleanup
-	s.server.BroadcastMHF(&mhfpacket.MsgSysDeleteUser{
-		CharID: s.charID,
-	}, s)
+	if !s.server.usesChannelPresence() {
+		s.server.BroadcastMHF(&mhfpacket.MsgSysDeleteUser{CharID: s.charID}, s)
+	}
 
 	removeSessionFromStage(s)
 	destructEmptyHostedStages(s)

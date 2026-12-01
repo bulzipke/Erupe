@@ -49,6 +49,10 @@ func handleMsgSysSetUserBinary(s *Session, p mhfpacket.MHFPacket) {
 
 	logUserBinaryFields(s, pkt.BinaryType, pkt.RawDataPayload)
 
+	if s.server.usesChannelPresence() {
+		s.server.presence.setBinary(s, pkt)
+		return
+	}
 	s.server.userBinary.Set(s.charID, pkt.BinaryType, pkt.RawDataPayload)
 
 	s.server.BroadcastMHF(&mhfpacket.MsgSysNotifyUserBinary{

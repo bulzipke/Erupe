@@ -59,6 +59,9 @@ type Session struct {
 	objectID    uint16
 	objectIndex uint16
 	loaded      bool
+	presenceID  uint32              // Character published by this socket, guarded by the channel presence mutex.
+	peerMu      sync.Mutex          // Orders the initial roster and subsequent presence packets on this socket.
+	knownPeers  map[uint32]*Session // Nil until the first accepted stage entry; guarded by peerMu.
 
 	stage                  *Stage
 	reservationStage       *Stage // Required for the stateful MsgSysUnreserveStage packet.

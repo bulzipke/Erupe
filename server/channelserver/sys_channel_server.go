@@ -131,6 +131,7 @@ type Server struct {
 	questDeliveryClock func() time.Time // Private test seam; nil uses the server wall clock, never client input.
 	mezFesRotation     *MezFesRotation
 	mezFesMinigame     uint16
+	presence           channelPresence
 	acceptConns        chan net.Conn
 	deleteConns        chan net.Conn
 	sessions           map[net.Conn]*Session

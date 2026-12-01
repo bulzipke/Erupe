@@ -234,7 +234,11 @@ func parseChatCommand(s *Session, command string) {
 				})
 			}
 			stage.RUnlock()
-			sessions := s.server.sessionSnapshot()
+			orderedPresence := s.server.usesChannelPresence()
+			var sessions []*Session
+			if !orderedPresence {
+				sessions = s.server.sessionSnapshot()
+			}
 
 			var temp mhfpacket.MHFPacket
 			deleteNotif := byteframe.NewByteFrame()
@@ -254,8 +258,12 @@ func parseChatCommand(s *Session, command string) {
 				deleteNotif.WriteUint16(uint16(temp.Opcode()))
 				_ = temp.Build(deleteNotif, s.clientContext)
 			}
-			deleteNotif.WriteUint16(uint16(network.MSG_SYS_END))
-			s.QueueSendNonBlocking(deleteNotif.Data())
+			if orderedPresence {
+				s.clearPresenceForReload(deleteNotif)
+			} else {
+				deleteNotif.WriteUint16(uint16(network.MSG_SYS_END))
+				s.QueueSendNonBlocking(deleteNotif.Data())
+			}
 			time.Sleep(500 * time.Millisecond)
 			reloadNotif := byteframe.NewByteFrame()
 			for _, session := range sessions {
@@ -290,7 +298,11 @@ func parseChatCommand(s *Session, command string) {
 				_ = temp.Build(reloadNotif, s.clientContext)
 			}
 			reloadNotif.WriteUint16(uint16(network.MSG_SYS_END))
-			s.QueueSendNonBlocking(reloadNotif.Data())
+			if orderedPresence {
+				s.sendStagePresence(reloadNotif.Data())
+			} else {
+				s.QueueSendNonBlocking(reloadNotif.Data())
+			}
 		} else {
 			sendDisabledCommandMessage(s, commands["Reload"])
 		}

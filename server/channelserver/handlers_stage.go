@@ -327,7 +327,7 @@ func doStageTransfer(s *Session, ackHandle uint32, stageID string) bool {
 	newNotif := byteframe.NewByteFrame()
 
 	// Cast existing user data to new user
-	if !s.loaded {
+	if !s.server.usesChannelPresence() && !s.loaded {
 		s.loaded = true
 
 		// Lock server to safely iterate over sessions map
@@ -395,7 +395,11 @@ func doStageTransfer(s *Session, ackHandle uint32, stageID string) bool {
 	// The client expects this packet to complete the zone change, regardless of content.
 	// Previously, if newNotif was empty (no users, no objects), no packet was sent,
 	// causing the client to timeout after 60 seconds.
-	s.QueueSend(newNotif.Data())
+	if s.server.usesChannelPresence() {
+		s.sendStagePresence(newNotif.Data())
+	} else {
+		s.QueueSend(newNotif.Data())
+	}
 	s.startDailyCoins()
 	s.startCafeBonus()
 	s.startDashboardCoinNotices()
