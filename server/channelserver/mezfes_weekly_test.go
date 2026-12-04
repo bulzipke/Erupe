@@ -23,12 +23,12 @@ func TestMezWeeklyNoonAndNotices(t *testing.T) {
 			t.Fatalf("start at %v: %v", tc.now, got)
 		}
 	}
-	lines, total := mezAwardNotice([]mezAward{{467, 2, 4000}, {464, 4, 100}, {465, 1, 10000}})
-	if total != 14100 || len(lines) != 4 ||
-		lines[0] != "메제포르타 페스타 참여로 길드 공헌 포인트를 14100 받았습니다." ||
-		!strings.HasPrefix(lines[1], " ▷ 다같이 볼뻐끔") || !strings.HasSuffix(lines[1], "1위: 10000") ||
-		!strings.HasPrefix(lines[2], " ▶ 울키 새총") || !strings.HasSuffix(lines[2], "참가상: 100") ||
-		!strings.HasPrefix(lines[3], " ▷ 냥련도") || !strings.HasSuffix(lines[3], "2위: 4000") {
+	lines, total := mezAwardNotice([]mezAward{{467, 2, 7000}, {464, 4, 3000}, {465, 1, 50000}})
+	if total != 60000 || len(lines) != 4 ||
+		lines[0] != "메제포르타 페스타 참여로 길드 공헌 포인트를 60000 받았습니다." ||
+		!strings.HasPrefix(lines[1], " ▷ 다같이 볼뻐끔") || !strings.HasSuffix(lines[1], "1위: 50000") ||
+		!strings.HasPrefix(lines[2], " ▶ 울키 새총") || !strings.HasSuffix(lines[2], "참가상: 3000") ||
+		!strings.HasPrefix(lines[3], " ▷ 냥련도") || !strings.HasSuffix(lines[3], "2위: 7000") {
 		t.Fatalf("award %v: %q", total, lines)
 	}
 	if lines, _ := mezAwardNotice(nil); len(lines) != 0 {
@@ -61,7 +61,7 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 		return exchange(s, mezWeeklyRequest|op)
 	}
 	wallet := func(s *Session, room uint32) uint32 {
-		return binary.BigEndian.Uint32(exchange(s, mezWeeklyWalletRequest|room)[8:])
+		return binary.BigEndian.Uint32(exchange(s, mezWeeklyWideWalletRequest|room)[8:])
 	}
 	week := mezWeekStart(time.Now())
 	for i, id := range []uint32{liveID, offlineID} {
@@ -76,7 +76,7 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if board := query(live, 465); len(board) != 16 || binary.BigEndian.Uint32(board[8:]) != 0 || binary.BigEndian.Uint32(board[12:]) != 3000 {
+	if board := query(live, 465); len(board) != 16 || binary.BigEndian.Uint32(board[8:]) != 0 || binary.BigEndian.Uint32(board[12:]) != 10000 {
 		t.Fatalf("empty board %x", board)
 	}
 	for i, id := range []uint32{liveID, offlineID} {
@@ -87,8 +87,8 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 	}
 	board := query(live, 464)
 	if len(board) != 104 || binary.BigEndian.Uint32(board[8:]) != 2 || binary.BigEndian.Uint32(board[12:]) != 1 ||
-		binary.BigEndian.Uint32(board[16:]) != 2 || binary.BigEndian.Uint32(board[20:]) != 5000 ||
-		!bytes.HasPrefix(board[24:], []byte("Offline\x00")) || binary.BigEndian.Uint32(board[100:]) != 100 {
+		binary.BigEndian.Uint32(board[16:]) != 2 || binary.BigEndian.Uint32(board[20:]) != 10000 ||
+		!bytes.HasPrefix(board[24:], []byte("Offline\x00")) || binary.BigEndian.Uint32(board[100:]) != 3000 {
 		t.Fatalf("ranked board %x", board)
 	}
 	// This session already loaded its wallet before the weekly cutoff.
@@ -97,13 +97,16 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 	if delta := binary.BigEndian.Uint32(query(live, 0x8000|mezLegacyWalletLimit)[8:]); delta != 0 {
 		t.Fatalf("legacy client received an oversized delta: %d", delta)
 	}
-	for _, room := range []uint32{1, 464, 32768, mezMaxWeeklyGP - 1} {
+	if delta := binary.BigEndian.Uint32(exchange(live, mezWeeklyWalletRequest|mezWalletV3Limit)[8:]); delta != 0 {
+		t.Fatalf("16-bit client received an oversized delta: %d", delta)
+	}
+	for _, room := range []uint32{1, 464, 65536, 131072, mezMaxWeeklyGP - 1} {
 		if delta := wallet(live, room); delta != 0 {
 			t.Fatalf("wallet room %d received an award of %d", room, delta)
 		}
 	}
 	for i := 0; i < 2; i++ {
-		if delta := wallet(live, mezMaxWeeklyGP); delta != 45000 {
+		if delta := wallet(live, mezMaxWeeklyGP); delta != 150000 {
 			t.Fatalf("unacknowledged delta %d", delta)
 		}
 	}
@@ -113,19 +116,19 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 	}
 	save(13)
 	balance, err := readCharacterInt(live, "gcp")
-	if err != nil || balance != 45013 {
+	if err != nil || balance != 150013 {
 		t.Fatalf("stale save lost reward: %d %v", balance, err)
 	}
 	query(live, 1)
 	if !bytes.Contains((<-live.sendPackets).data, stringsupport.UTF8ToSJIS("울키 새총")) {
 		t.Fatal("missing live chat")
 	}
-	save(45011)
+	save(150011)
 	if wallet(live, mezMaxWeeklyGP) != 0 {
 		t.Fatal("repeated credit")
 	}
 	balance, err = readCharacterInt(live, "gcp")
-	if err != nil || balance != 45011 {
+	if err != nil || balance != 150011 {
 		t.Fatalf("post-ack save added the reward again: %d %v", balance, err)
 	}
 	offline := createMockSession(offlineID, server)
@@ -133,7 +136,7 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 	login := func() {
 		handleMsgMhfReadMercenaryW(offline, &mhfpacket.MsgMhfReadMercenaryW{})
 		data := assertMercenaryAck(t, offline, 0).AckData
-		if len(data) < 24 || !bytes.HasSuffix(data, []byte("MZW3MZW2MZW1RAP1RGE1")) || binary.BigEndian.Uint32(data[len(data)-24:]) != 4000 {
+		if len(data) < 28 || !bytes.HasSuffix(data, []byte("MZW4MZW3MZW2MZW1RAP1RGE1")) || binary.BigEndian.Uint32(data[len(data)-28:]) != 7000 {
 			t.Fatalf("login wallet %x", data)
 		}
 	}
@@ -203,7 +206,7 @@ func TestMezWeeklyPostgres(t *testing.T) {
 		play(3, stage, 900, start.Add(mezWeek), false)
 		play(3, stage, 700, start, true)
 	}
-	for i, want := range []int{45000, 34000, 25000, 6500, 6500} {
+	for i, want := range []int{150000, 95000, 65000, 35000, 35000} {
 		s := &Session{server: &Server{db: db}, charID: ids[i], userID: uid}
 		ctx := context.Background()
 		if i == 0 {

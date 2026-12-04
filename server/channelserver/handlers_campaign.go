@@ -326,7 +326,8 @@ func handleMsgMhfEnumerateItem(s *Session, p mhfpacket.MHFPacket) {
 	}
 	if pkt.CampaignID&campaignPreviewFlag != 0 {
 		family := pkt.CampaignID & 0xffff0000
-		if (family == mezWeeklyRequest || family == mezWeeklyWalletRequest) && s.charID != 0 && s.userID != 0 {
+		wideWallet := pkt.CampaignID&^mezWeeklyWideWalletRoomMask == mezWeeklyWideWalletRequest
+		if (family == mezWeeklyRequest || family == mezWeeklyWalletRequest || wideWallet) && s.charID != 0 && s.userID != 0 {
 			handleMezWeekly(s, pkt)
 			return
 		}

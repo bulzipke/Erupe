@@ -17,9 +17,12 @@ import (
 const mezWeek = 7 * 24 * time.Hour
 const mezWeeklyRequest uint32 = 0xff4d0000
 const mezWeeklyWalletRequest uint32 = 0xff4e0000
+const mezWeeklyWideWalletRequest uint32 = 0xff500000
+const mezWeeklyWideWalletRoomMask uint32 = 0x0003ffff
 const mezWalletCap = 9_999_999
 const mezLegacyWalletLimit = 25_000
-const mezMaxWeeklyGP = 45_000
+const mezWalletV3Limit = 45_000
+const mezMaxWeeklyGP = 150_000
 
 var errMezWalletFull = errors.New("insufficient room for the full MezFes reward")
 
@@ -193,21 +196,24 @@ func handleMezWeekly(s *Session, p *mhfpacket.MsgMhfEnumerateItem) {
 	op := uint16(p.CampaignID)
 	now := TimeAdjusted()
 	start := mezWeekStart(now)
-	// The original wallet operation uses the top bit of the 16-bit subtype.
-	// The expanded wallet request has its own ID and uses all 16 bits for room.
-	expandedWallet := p.CampaignID&0xffff0000 == mezWeeklyWalletRequest
+	family := p.CampaignID & 0xffff0000
+	weeklyOp := family == mezWeeklyRequest
+	// Wallet room uses 15, 16, or 18 bits depending on the negotiated version.
 	walletRoom := -1
-	if expandedWallet && op <= mezMaxWeeklyGP {
+	switch {
+	case p.CampaignID&^mezWeeklyWideWalletRoomMask == mezWeeklyWideWalletRequest:
+		walletRoom = int(p.CampaignID & mezWeeklyWideWalletRoomMask)
+	case family == mezWeeklyWalletRequest && op <= mezWalletV3Limit:
 		walletRoom = int(op)
-	} else if !expandedWallet && op >= 0x8000 && op <= 0x8000+mezLegacyWalletLimit {
+	case weeklyOp && op >= 0x8000 && op <= 0x8000+mezLegacyWalletLimit:
 		walletRoom = int(op - 0x8000)
 	}
-	confirm := !expandedWallet && op == 1
+	confirm := weeklyOp && op == 1
 	b.WriteUint32(0x4d5a5731) // MZW1
 	b.WriteUint32(uint32(start.Add(mezWeek).Unix() - now.Unix()))
 	var err error
 	switch {
-	case !expandedWallet && op >= 463 && op <= 469:
+	case weeklyOp && op >= 463 && op <= 469:
 		var rows []struct {
 			Name             string
 			Score, Place, GP uint32
