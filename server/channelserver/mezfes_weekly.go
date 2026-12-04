@@ -16,6 +16,7 @@ import (
 
 const mezWeek = 7 * 24 * time.Hour
 const mezWeeklyRequest uint32 = 0xff4d0000
+const mezWeeklyAllRanks uint16 = 0x4000
 const mezWeeklyWalletRequest uint32 = 0xff4e0000
 const mezWeeklyWideWalletRequest uint32 = 0xff500000
 const mezWeeklyWideWalletRoomMask uint32 = 0x0003ffff
@@ -198,6 +199,8 @@ func handleMezWeekly(s *Session, p *mhfpacket.MsgMhfEnumerateItem) {
 	start := mezWeekStart(now)
 	family := p.CampaignID & 0xffff0000
 	weeklyOp := family == mezWeeklyRequest
+	stage := op &^ mezWeeklyAllRanks
+	allRanks := op&mezWeeklyAllRanks != 0
 	// Wallet room uses 15, 16, or 18 bits depending on the negotiated version.
 	walletRoom := -1
 	switch {
@@ -213,14 +216,20 @@ func handleMezWeekly(s *Session, p *mhfpacket.MsgMhfEnumerateItem) {
 	b.WriteUint32(uint32(start.Add(mezWeek).Unix() - now.Unix()))
 	var err error
 	switch {
-	case weeklyOp && op >= 463 && op <= 469:
+	case weeklyOp && stage >= 463 && stage <= 469:
 		var rows []struct {
 			Name             string
 			Score, Place, GP uint32
 		}
-		err = s.server.db.SelectContext(ctx, &rows, `SELECT hunter_name AS name,score,place,gp
-			FROM mezfes_weekly_standings($1,$2) WHERE stage_id=$3 AND place<=3 ORDER BY place`,
-			start, start.Add(mezWeek), op)
+		// A vacant rank has an empty name. Its reward comes from the same
+		// lookup as ranked and participation awards.
+		err = s.server.db.SelectContext(ctx, &rows, `SELECT COALESCE(standing.hunter_name,'') AS name,
+			COALESCE(standing.score,0) AS score, rank.place, mezfes_weekly_reward($3,rank.place) AS gp
+			FROM generate_series(1,3) AS rank(place)
+			LEFT JOIN mezfes_weekly_standings($1,$2) AS standing
+				ON standing.place=rank.place AND standing.stage_id=$3
+			WHERE $4 OR standing.place IS NOT NULL
+			ORDER BY rank.place`, start, start.Add(mezWeek), stage, allRanks)
 		b.WriteUint32(uint32(len(rows)))
 		for _, r := range rows {
 			b.WriteUint32(r.Place)
@@ -230,7 +239,7 @@ func handleMezWeekly(s *Session, p *mhfpacket.MsgMhfEnumerateItem) {
 		}
 		if err == nil {
 			var participation uint32
-			err = s.server.db.GetContext(ctx, &participation, "SELECT mezfes_weekly_reward($1::smallint,NULL)", op)
+			err = s.server.db.GetContext(ctx, &participation, "SELECT mezfes_weekly_reward($1::smallint,NULL)", stage)
 			b.WriteUint32(participation)
 		}
 	case walletRoom >= 0 && s.mezWalletLoaded:

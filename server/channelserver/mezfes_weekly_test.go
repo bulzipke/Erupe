@@ -91,6 +91,30 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 		!bytes.HasPrefix(board[24:], []byte("Offline\x00")) || binary.BigEndian.Uint32(board[100:]) != 3000 {
 		t.Fatalf("ranked board %x", board)
 	}
+	for _, tc := range []struct {
+		stage   uint32
+		names   [3]string
+		scores  [3]uint32
+		rewards [4]uint32
+	}{
+		{465, [3]string{}, [3]uint32{}, [4]uint32{50000, 30000, 20000, 10000}},
+		{464, [3]string{"Offline", "Live", ""}, [3]uint32{2, 1, 0}, [4]uint32{10000, 7000, 5000, 3000}},
+	} {
+		board := query(live, uint32(mezWeeklyAllRanks)|tc.stage)
+		if len(board) != 148 || binary.BigEndian.Uint32(board[8:]) != 3 ||
+			binary.BigEndian.Uint32(board[144:]) != tc.rewards[3] {
+			t.Fatalf("full board for stage %d: %x", tc.stage, board)
+		}
+		for i, name := range tc.names {
+			row := board[12+44*i : 12+44*(i+1)]
+			if binary.BigEndian.Uint32(row) != uint32(i+1) ||
+				binary.BigEndian.Uint32(row[4:]) != tc.scores[i] ||
+				binary.BigEndian.Uint32(row[8:]) != tc.rewards[i] ||
+				!bytes.Equal(bytes.TrimRight(row[12:], "\x00"), []byte(name)) {
+				t.Fatalf("stage %d rank %d: %x", tc.stage, i+1, row)
+			}
+		}
+	}
 	// This session already loaded its wallet before the weekly cutoff.
 	live.mezWalletLoaded = true
 	live.mezChatReady = true

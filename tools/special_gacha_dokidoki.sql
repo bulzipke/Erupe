@@ -38,25 +38,23 @@ BEGIN
         RAISE EXCEPTION 'Expected exactly three options in special gacha %', shop;
     END IF;
 
-    SELECT min(e.weight), count(DISTINCT e.weight) INTO prize_weight, different_weights
-    FROM gacha_entries e WHERE e.gacha_id = shop AND e.entry_type = 100
-        AND e.name IS DISTINCT FROM bundle_name
-        AND EXISTS (SELECT 1 FROM gacha_items i WHERE i.entry_id = e.id);
-    IF different_weights <> 1 OR prize_weight <= 0 THEN
-        RAISE EXCEPTION 'Existing special gacha prizes do not have one positive weight';
-    END IF;
-
     SELECT id INTO bundle FROM gacha_entries
     WHERE gacha_id = shop AND entry_type = 100 AND name = bundle_name;
     IF FOUND THEN
         IF (SELECT count(*) FROM gacha_entries WHERE gacha_id = shop AND entry_type = 100 AND name = bundle_name) <> 1
-           OR NOT EXISTS (SELECT 1 FROM gacha_entries WHERE id = bundle AND weight = prize_weight)
            OR (SELECT array_agg(item_id ORDER BY item_id) FROM gacha_items WHERE entry_id = bundle
                AND item_type = 7 AND quantity = 1) IS DISTINCT FROM ARRAY(SELECT generate_series(15267, 15280))
            OR (SELECT count(*) FROM gacha_items WHERE entry_id = bundle) <> 14 THEN
             RAISE EXCEPTION 'Existing special gacha seal bundle does not match the catalog';
         END IF;
         RETURN;
+    END IF;
+
+    SELECT min(e.weight), count(DISTINCT e.weight) INTO prize_weight, different_weights
+    FROM gacha_entries e WHERE e.gacha_id = shop AND e.entry_type = 100
+        AND EXISTS (SELECT 1 FROM gacha_items i WHERE i.entry_id = e.id);
+    IF different_weights <> 1 OR prize_weight <= 0 THEN
+        RAISE EXCEPTION 'Existing special gacha prizes do not have one positive weight';
     END IF;
 
     INSERT INTO gacha_entries
