@@ -16,7 +16,7 @@ func handleMsgSysReserve18B(s *Session, p mhfpacket.MHFPacket) {
 	// against the character's stored value and resets all five native clear
 	// counters when it changes. Do not derive it from time, quest rotation or
 	// server uptime; a quota migration must preserve existing limits first.
-	doAckBufSucceed(s, pkt.AckHandle, []byte{0x00, 0x00, 0x00, 0x3C})
+	doAckBufSucceed(s, pkt.AckHandle, []byte{0, 0, 0, zzClearResetToken})
 }
 
 func handleMsgSysReserve55(s *Session, p mhfpacket.MHFPacket) {} // stub: reserved

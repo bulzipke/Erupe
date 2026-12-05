@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"erupe-ce/common/accountprivilege"
 	"io"
 	"math/big"
@@ -154,11 +155,12 @@ func TestChannelBindingFailureAndReplacement(t *testing.T) {
 	go func() { done <- m.Serve(server, h, testToken) }()
 	round(t, client, image, key)
 	var kicks atomic.Int32
+	reasons := make(chan error, 1)
 	attached := make(chan error, 1)
 	var release func()
 	go func() {
 		var e error
-		release, e = m.Attach(context.Background(), SessionKey(123, 456, testToken), func() { kicks.Add(1) })
+		release, e = m.Attach(context.Background(), SessionKey(123, 456, testToken), func(reason error) { kicks.Add(1); reasons <- reason })
 		attached <- e
 	}()
 	round(t, client, image, key)
@@ -166,12 +168,12 @@ func TestChannelBindingFailureAndReplacement(t *testing.T) {
 		t.Fatal(e)
 	}
 	// A different token/character cannot inherit the authenticated lease.
-	if _, e := m.Attach(context.Background(), SessionKey(123, 457, testToken), func() {}); e == nil {
+	if _, e := m.Attach(context.Background(), SessionKey(123, 457, testToken), func(error) {}); e == nil {
 		t.Fatal("cross-character")
 	}
 	a, b := net.Pipe()
-	if e := m.Serve(a, h, testToken); e == nil {
-		t.Fatal("duplicate replaced healthy lease")
+	if e := m.Serve(a, h, testToken); !errors.Is(e, ErrDuplicateSession) || ReasonOf(e) != ReasonRejected {
+		t.Fatalf("duplicate replaced healthy lease: %v", e)
 	}
 	a.Close()
 	b.Close()
@@ -184,11 +186,14 @@ func TestChannelBindingFailureAndReplacement(t *testing.T) {
 	bad[44] ^= 1
 	copy(bad[76:], mac(bad[:76], testToken))
 	client.Write(bad)
-	if e := wait(t, done); e == nil {
-		t.Fatal("bad proof accepted")
+	if e := wait(t, done); !errors.Is(e, ErrBadProof) {
+		t.Fatalf("bad proof accepted: %v", e)
 	}
 	if kicks.Load() != 1 {
 		t.Fatalf("kicks %d", kicks.Load())
+	}
+	if r := <-reasons; !errors.Is(r, ErrBadProof) || ReasonOf(r) != ReasonRejected {
+		t.Fatalf("channel was told %v", r)
 	}
 	release()
 	// Clean reconnection obtains a fresh lease. Old release must not erase it.
@@ -205,7 +210,7 @@ func TestTimeoutMissingAndCancelled(t *testing.T) {
 	m, h, image, key := fixture(t)
 	m.interval = 10 * time.Millisecond
 	m.timeout = 40 * time.Millisecond
-	if _, e := m.Attach(context.Background(), SessionKey(123, 456, testToken), func() {}); e == nil {
+	if _, e := m.Attach(context.Background(), SessionKey(123, 456, testToken), func(error) {}); e == nil {
 		t.Fatal("no side connection")
 	}
 	s, c := net.Pipe()
@@ -214,20 +219,24 @@ func TestTimeoutMissingAndCancelled(t *testing.T) {
 	go func() { done <- m.Serve(s, h, testToken) }()
 	round(t, c, image, key)
 	var kicks atomic.Int32
+	reasons := make(chan error, 1)
 	attached := make(chan error, 1)
 	go func() {
-		_, e := m.Attach(context.Background(), SessionKey(123, 456, testToken), func() { kicks.Add(1) })
+		_, e := m.Attach(context.Background(), SessionKey(123, 456, testToken), func(reason error) { kicks.Add(1); reasons <- reason })
 		attached <- e
 	}()
 	round(t, c, image, key)
 	if e := wait(t, attached); e != nil {
 		t.Fatal(e)
 	}
-	if e := wait(t, done); e == nil {
-		t.Fatal("silent peer accepted")
+	if e := wait(t, done); ReasonOf(e) != ReasonTimeout {
+		t.Fatalf("silent peer accepted: %v", e)
 	}
 	if kicks.Load() != 1 {
 		t.Fatal("timeout did not disconnect game")
+	}
+	if r := <-reasons; ReasonOf(r) != ReasonTimeout {
+		t.Fatalf("channel was told %v", r)
 	}
 }
 func TestManifestRejectsBadConfiguration(t *testing.T) {

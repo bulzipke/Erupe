@@ -32,7 +32,7 @@ SELECT
 	main_motto,
 	sub_motto,
 	created_at,
-	leader_id,
+	CASE WHEN g.return_type = 0 THEN g.leader_id ELSE 0 END AS leader_id,
 	COALESCE(c.name, '') AS leader_name,
 	comment,
 	return_type,
@@ -50,27 +50,28 @@ SELECT
 	COALESCE((SELECT team FROM festa_registrations fr WHERE fr.guild_id = g.id AND fr.event_id=COALESCE((SELECT event_id FROM festa_event_lifecycle WHERE singleton),0) LIMIT 1), 'none') AS festival_color,
 	COALESCE((SELECT SUM(fs.souls) FROM festa_submissions fs WHERE fs.guild_id=g.id AND fs.event_id=COALESCE((SELECT event_id FROM festa_event_lifecycle WHERE singleton),0)), 0) AS souls,
 	COALESCE((
-		SELECT id FROM guild_alliances ga WHERE
-	 	ga.parent_id = g.id OR
-	 	ga.sub1_id = g.id OR
-	 	ga.sub2_id = g.id
+		SELECT ga.id FROM guild_alliances ga
+		JOIN guilds parent ON parent.id = ga.parent_id AND parent.return_type = 0
+		WHERE g.return_type = 0
+		  AND g.id IN (ga.parent_id, ga.sub1_id, ga.sub2_id)
 	), 0) AS alliance_id,
 	icon,
 	COALESCE(rp_reset_at, '2000-01-01'::timestamptz) AS rp_reset_at,
 	(SELECT count(1) FROM guild_characters gc WHERE gc.guild_id = g.id) AS member_count
 	FROM guilds g
-	LEFT JOIN characters c ON c.id = g.leader_id
+	LEFT JOIN characters c ON c.id = g.leader_id AND g.return_type = 0
 `
 
 // Automatic rookie/return guilds intentionally have no player leader. Ordinary
 // guilds still require a real leader belonging to that same guild.
-const guildInfoVisibleSQL = `((g.return_type > 0 AND g.leader_id = 0) OR
+const guildInfoVisibleSQL = `(g.return_type > 0 OR
 	(c.id IS NOT NULL AND EXISTS(SELECT 1 FROM guild_characters leader_member
 		WHERE leader_member.guild_id = g.id AND leader_member.character_id = g.leader_id)))`
 
 const guildMembersSelectSQL = `
 SELECT
 	character.guild_id AS guild_id,
+	COALESCE(g.return_type, 0) AS return_type,
 	gc.joined_at,
 	COALESCE((SELECT SUM(souls) FROM festa_submissions fs WHERE fs.character_id=c.id AND fs.event_id=COALESCE((SELECT event_id FROM festa_event_lifecycle WHERE singleton),0)), 0) AS souls,
 	COALESCE(gc.rp_today, 0) AS rp_today,
@@ -79,17 +80,18 @@ SELECT
 	c.id AS character_id,
 	COALESCE(gc.order_index, 0) AS order_index,
 	c.last_login,
-	COALESCE(gc.recruiter, false) AS recruiter,
-	COALESCE(gc.avoid_leadership, false) AS avoid_leadership,
+	COALESCE(g.return_type = 0 AND gc.recruiter, false) AS recruiter,
+	COALESCE(g.return_type = 0 AND gc.avoid_leadership, false) AS avoid_leadership,
 	c.hr,
 	c.gr,
 	c.weapon_id,
 	c.weapon_type,
-	CASE WHEN NOT character.is_applicant AND g.leader_id = c.id THEN true ELSE false END AS is_leader,
+	CASE WHEN g.return_type = 0 AND NOT character.is_applicant AND g.leader_id = c.id THEN true ELSE false END AS is_leader,
 	character.is_applicant
 	FROM (
-		SELECT character_id, true as is_applicant, guild_id
+		SELECT ga.character_id, true as is_applicant, ga.guild_id
 		FROM guild_applications ga
+		JOIN guilds target ON target.id = ga.guild_id AND target.return_type = 0
 		WHERE ga.application_type = 'applied'
 		UNION
 		SELECT character_id, false as is_applicant, guild_id
@@ -142,13 +144,13 @@ func (r *GuildRepository) GetByCharID(charID uint32) (*Guild, error) {
 				WHERE gc1.character_id = $1
 				  AND gc1.guild_id = g.id
 			)
-		   OR EXISTS(
+		   OR (g.return_type = 0 AND EXISTS(
 				SELECT 1
 				FROM guild_applications ga
 				WHERE ga.character_id = $1
 				  AND ga.guild_id = g.id
 				  AND ga.application_type = 'applied'
-			))
+			)))
 		ORDER BY EXISTS(SELECT 1 FROM guild_characters member
 			WHERE member.character_id=$1 AND member.guild_id=g.id) DESC, g.id
 		LIMIT 1
@@ -163,9 +165,9 @@ func (r *GuildRepository) GetByCharID(charID uint32) (*Guild, error) {
 	return scanGuild(rows)
 }
 
-// ListAll returns all guilds. Used for guild enumeration/search.
+// ListAll returns the ordinary guilds shown by the public guild directory.
 func (r *GuildRepository) ListAll() ([]*Guild, error) {
-	rows, err := r.db.Queryx(fmt.Sprintf(`%s WHERE %s`, guildInfoSelectSQL, guildInfoVisibleSQL))
+	rows, err := r.db.Queryx(fmt.Sprintf(`%s WHERE g.return_type = 0 AND %s`, guildInfoSelectSQL, guildInfoVisibleSQL))
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +213,7 @@ func (r *GuildRepository) Create(leaderCharID uint32, guildName string) (int32, 
 }
 
 // FindOrCreateReturnGuild finds an existing return guild of the given type with fewer
-// than 60 members, or creates a new one. The name template receives the guild count+1
+// than the member limit, or creates a new one. The name template receives the guild count+1
 // as its single %d argument. Returns the guild ID.
 func (r *GuildRepository) FindOrCreateReturnGuild(returnType uint8, nameTemplate string) (uint32, error) {
 	tx, err := r.db.BeginTxx(context.Background(), nil)
@@ -258,7 +260,7 @@ func (r *GuildRepository) AddMember(guildID, charID uint32) error {
 		return err
 	}
 	// Selection and insertion are separate calls. Recheck temporary-guild
-	// capacity under a guild lock so concurrent joins cannot exceed 60 members.
+	// capacity under a guild lock so concurrent joins cannot exceed the limit.
 	var returnType uint8
 	if err = tx.QueryRow(`SELECT return_type FROM guilds WHERE id=$1 FOR UPDATE`, guildID).Scan(&returnType); err != nil {
 		return err
@@ -368,10 +370,11 @@ func (r *GuildRepository) AcceptApplication(guildID, charID uint32) error {
 
 	var applicationID int
 	if err := tx.QueryRow(`
-		SELECT id
-		FROM guild_applications
-		WHERE guild_id = $1 AND character_id = $2 AND application_type = 'applied'
-		FOR UPDATE
+		SELECT app.id
+		FROM guild_applications app JOIN guilds g ON g.id = app.guild_id
+		WHERE app.guild_id = $1 AND app.character_id = $2 AND app.application_type = 'applied'
+		  AND g.return_type = 0
+		FOR UPDATE OF app
 	`, guildID, charID).Scan(&applicationID); errors.Is(err, sql.ErrNoRows) {
 		return ErrApplicationMissing
 	} else if err != nil {
@@ -408,10 +411,10 @@ func (r *GuildRepository) AcceptApplication(guildID, charID uint32) error {
 
 // CreateApplication inserts a guild application or invitation.
 func (r *GuildRepository) CreateApplication(guildID, charID, actorID uint32, appType GuildApplicationType) error {
-	_, err := r.db.Exec(
-		`INSERT INTO guild_applications (guild_id, character_id, actor_id, application_type) VALUES ($1, $2, $3, $4)`,
-		guildID, charID, actorID, appType)
-	return err
+	return requireGuildScopedMutation(r.db.Exec(`
+		INSERT INTO guild_applications (guild_id, character_id, actor_id, application_type)
+		SELECT id, $2, $3, $4 FROM guilds WHERE id = $1 AND return_type = 0
+	`, guildID, charID, actorID, appType))
 }
 
 // CreateInviteWithMail atomically inserts a scout invitation into guild_invites
@@ -423,9 +426,10 @@ func (r *GuildRepository) CreateInviteWithMail(guildID, charID, actorID uint32, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec(
-		`INSERT INTO guild_invites (guild_id, character_id, actor_id) VALUES ($1, $2, $3)`,
-		guildID, charID, actorID); err != nil {
+	if err := requireGuildScopedMutation(tx.Exec(`
+		INSERT INTO guild_invites (guild_id, character_id, actor_id)
+		SELECT id, $2, $3 FROM guilds WHERE id = $1 AND return_type = 0
+	`, guildID, charID, actorID)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(mailInsertQuery, mailSenderID, mailRecipientID, mailSubject, mailBody, 0, 0, true, false); err != nil {
@@ -482,10 +486,11 @@ func (r *GuildRepository) AcceptInvite(guildID, charID uint32) error {
 		guildID, charID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`
+	if err := requireGuildScopedMutation(tx.Exec(`
 		INSERT INTO guild_characters (guild_id, character_id, order_index)
-		VALUES ($1, $2, (SELECT MAX(order_index) + 1 FROM guild_characters WHERE guild_id = $1))
-	`, guildID, charID); err != nil {
+		SELECT id, $2, (SELECT MAX(order_index) + 1 FROM guild_characters WHERE guild_id = $1)
+		FROM guilds WHERE id = $1 AND return_type = 0
+	`, guildID, charID)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -689,6 +694,9 @@ func (r *GuildRepository) SetRecruiter(guildID, actorCharID, targetCharID uint32
 		 SET recruiter=$1
 		 WHERE target.guild_id=$2
 		   AND target.character_id=$4
+		   AND EXISTS (
+		       SELECT 1 FROM guilds WHERE id=$2 AND return_type=0
+		   )
 		   AND EXISTS (
 		       SELECT 1 FROM guild_characters AS actor
 		       WHERE actor.guild_id=$2 AND actor.character_id=$3

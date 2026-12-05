@@ -27,6 +27,8 @@ type SaveAtomicParams struct {
 	TowerDailyRewardIDs []int64
 	PalloneRewardIDs    []uint32
 	PalloneRPEvents     []int32
+	questClear          *questClearReceipt
+	loadedHash          *[]byte
 	// Only authenticated client saves may consume these staged starter receipts.
 	StarterUserID    uint32
 	StarterRewardIDs []uint32
@@ -424,11 +426,17 @@ func (r *CharacterRepository) saveCharacterDataAtomic(params SaveAtomicParams, b
 	}
 
 	// 1. Save character data + hash
-	if _, err := tx.Exec(
-		`UPDATE characters SET savedata=$1, savedata_hash=$2, is_new_character=false, name=$3, hr=$4, gr=$5, is_female=$6, weapon_type=$7, weapon_id=$8, playtime_seconds=$9 WHERE id=$10`,
+	updated, err := tx.Exec(
+		`UPDATE characters SET savedata=$1, savedata_hash=$2, is_new_character=false, name=$3, hr=$4, gr=$5, is_female=$6, weapon_type=$7, weapon_id=$8, playtime_seconds=$9 WHERE id=$10
+		 AND (NOT $11::boolean OR savedata_hash IS NOT DISTINCT FROM $12::bytea)`,
 		params.CompSave, params.Hash, params.Name, params.HR, params.GR, params.IsFemale, params.WeaponType, params.WeaponID, params.Playtime, params.CharID,
-	); err != nil {
+		params.loadedHash != nil, params.loadedHash,
+	)
+	if err != nil {
 		return 0, fmt.Errorf("save character data: %w", err)
+	}
+	if rows, err := updated.RowsAffected(); err != nil || rows != 1 {
+		return 0, errors.New("character save changed before commit")
 	}
 
 	// 2. Save house data
@@ -466,6 +474,14 @@ func (r *CharacterRepository) saveCharacterDataAtomic(params SaveAtomicParams, b
 	}
 	if err := commitPalloneRP(tx, params.CharID, params.PalloneRPEvents); err != nil {
 		return 0, err
+	}
+	if clear := params.questClear; clear != nil {
+		if _, err := tx.Exec(`
+			INSERT INTO character_quest_clear_receipts
+			    (character_id, reset_token, quest_id, admitted_at, completion_count)
+			VALUES ($1, $2, $3, $4, $5)`, params.CharID, zzClearResetToken, clear.questID, clear.admittedAt, clear.count); err != nil {
+			return 0, fmt.Errorf("record limited quest clear: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err

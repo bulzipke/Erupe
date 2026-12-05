@@ -63,6 +63,9 @@ func GetCharacterSaveData(s *Session, charID uint32) (*CharacterSaveData, error)
 		Pointers:       getPointers(s.server.erupeConfig.RealClientMode),
 		starterEpoch:   starterEpoch,
 	}
+	if saveData.Mode == cfg.ZZ {
+		saveData.loadedHash = &storedHash
+	}
 
 	if saveData.compSave == nil {
 		return saveData, nil
@@ -151,6 +154,7 @@ func recoverFromBackups(s *Session, base *CharacterSaveData, charID uint32) (*Ch
 			Mode:           base.Mode,
 			Pointers:       base.Pointers,
 			starterEpoch:   base.starterEpoch,
+			loadedHash:     base.loadedHash,
 			compSave:       backup.Data,
 		}
 
@@ -267,6 +271,7 @@ func (save *CharacterSaveData) saveWithRewards(s *Session, divaRewardIDs, starte
 		Name:             save.Name,
 		CompSave:         save.compSave,
 		Hash:             hash[:],
+		loadedHash:       save.loadedHash,
 		HR:               save.HR,
 		GR:               save.GR,
 		IsFemale:         save.Gender,
@@ -291,6 +296,7 @@ func (save *CharacterSaveData) saveWithRewards(s *Session, divaRewardIDs, starte
 		}
 		params.TowerDailyRewardIDs = s.pendingTowerDailyClaims()
 		params.PalloneRewardIDs = s.pendingPalloneRewardClaims(palloneItem)
+		params.questClear = save.questClear
 	}
 	params.PalloneRPEvents = append([]int32(nil), save.palloneRPEvents...)
 
@@ -332,6 +338,10 @@ func (save *CharacterSaveData) saveWithRewards(s *Session, divaRewardIDs, starte
 			zap.Error(saveErr), zap.Uint32("charID", save.CharID))
 		return fmt.Errorf("atomic save: %w", saveErr)
 	}
+	if save.loadedHash != nil {
+		*save.loadedHash = hash[:]
+	}
+	save.questClear = nil
 	if s.usesQuestLicenseStarterEpoch() {
 		baseline.Epoch = nextEpoch
 		save.starterEpoch = &baseline

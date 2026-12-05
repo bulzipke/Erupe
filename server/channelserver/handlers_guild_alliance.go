@@ -47,6 +47,7 @@ func handleMsgMhfCreateJoint(s *Session, p mhfpacket.MHFPacket) {
 	}
 	membership, err := s.server.guildRepo.GetCharacterMembership(s.charID)
 	if err != nil || membership == nil || membership.CharID != s.charID || membership.IsApplicant || !membership.IsLeader ||
+		membership.ReturnType != 0 ||
 		membership.GuildID != pkt.GuildID {
 		if err != nil {
 			s.logger.Error("Failed to get guild membership for alliance creation", zap.Error(err))
@@ -71,6 +72,10 @@ func handleMsgMhfOperateJoint(s *Session, p mhfpacket.MHFPacket) {
 	}
 	if guild == nil {
 		s.logger.Error("Guild not found for alliance operation", zap.Uint32("GuildID", pkt.GuildID))
+		doAckSimpleFail(s, pkt.AckHandle, make([]byte, 4))
+		return
+	}
+	if guild.ReturnType != 0 {
 		doAckSimpleFail(s, pkt.AckHandle, make([]byte, 4))
 		return
 	}

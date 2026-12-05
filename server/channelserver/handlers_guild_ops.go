@@ -32,6 +32,10 @@ func handleMsgMhfOperateGuild(s *Session, p mhfpacket.MHFPacket) {
 		doAckSimpleFail(s, pkt.AckHandle, make([]byte, 4))
 		return
 	}
+	if guild.ReturnType != 0 && !returnGuildAllowsOperation(pkt.Action) {
+		doAckSimpleFail(s, pkt.AckHandle, make([]byte, 4))
+		return
+	}
 
 	bf := byteframe.NewByteFrame()
 
@@ -157,8 +161,11 @@ func handleMsgMhfOperateGuild(s *Session, p mhfpacket.MHFPacket) {
 	case mhfpacket.OperateGuildGraduateRookie, mhfpacket.OperateGuildGraduateReturn:
 		// Player graduates (leaves) a temporary return/rookie guild.
 		// No extra packet data — just remove and succeed.
-		isApplicant := characterGuildInfo != nil && characterGuildInfo.IsApplicant
-		if _, err := s.server.guildService.Leave(s.charID, guild.ID, isApplicant, guild.Name); err != nil {
+		if guild.ReturnType == 0 {
+			doAckSimpleFail(s, pkt.AckHandle, make([]byte, 4))
+			return
+		}
+		if _, err := s.server.guildService.Leave(s.charID, guild.ID, false, guild.Name); err != nil {
 			s.logger.Error("Failed to graduate from return guild", zap.Error(err))
 		}
 	default:
@@ -169,6 +176,16 @@ func handleMsgMhfOperateGuild(s *Session, p mhfpacket.MHFPacket) {
 		doAckSimpleSucceed(s, pkt.AckHandle, bf.Data())
 	} else {
 		doAckSimpleSucceed(s, pkt.AckHandle, make([]byte, 4))
+	}
+}
+
+func returnGuildAllowsOperation(action mhfpacket.OperateGuildAction) bool {
+	switch action {
+	case mhfpacket.OperateGuildLeave, mhfpacket.OperateGuildGraduateRookie,
+		mhfpacket.OperateGuildGraduateReturn, mhfpacket.OperateGuildDonateRoom:
+		return true
+	default:
+		return false
 	}
 }
 

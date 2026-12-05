@@ -137,7 +137,7 @@ func (svc *GuildService) OperateMember(actorCharID, targetCharID uint32, action 
 	if err != nil {
 		return nil, fmt.Errorf("actor guild lookup: %w", err)
 	}
-	if guild == nil || (!actorMember.IsSubLeader() && guild.LeaderCharID != actorCharID) {
+	if guild == nil || guild.ReturnType != 0 || (!actorMember.IsSubLeader() && guild.LeaderCharID != actorCharID) {
 		return nil, ErrUnauthorized
 	}
 
@@ -194,7 +194,7 @@ func (svc *GuildService) Disband(actorCharID, guildID uint32) (*DisbandResult, e
 		return nil, fmt.Errorf("guild lookup: %w", err)
 	}
 
-	if guild.LeaderCharID != actorCharID {
+	if guild == nil || guild.ReturnType != 0 || guild.LeaderCharID != actorCharID {
 		svc.logger.Warn("Unauthorized guild disband attempt",
 			zap.Uint32("charID", actorCharID), zap.Uint32("guildID", guildID))
 		return &DisbandResult{Success: false}, nil
@@ -261,6 +261,9 @@ func (svc *GuildService) PostScout(actorCharID, targetCharID uint32, strings Sco
 	if err != nil {
 		return fmt.Errorf("guild lookup: %w", err)
 	}
+	if guild == nil || guild.ReturnType != 0 {
+		return ErrCannotRecruit
+	}
 
 	hasInvite, err := svc.guildRepo.HasInvite(guild.ID, targetCharID)
 	if err != nil {
@@ -289,6 +292,9 @@ func (svc *GuildService) AnswerScout(charID, leaderID uint32, accept bool, strin
 	guild, err := svc.guildRepo.GetByCharID(leaderID)
 	if err != nil {
 		return nil, fmt.Errorf("guild lookup for leader %d: %w", leaderID, err)
+	}
+	if guild == nil || guild.ReturnType != 0 {
+		return &AnswerScoutResult{}, ErrApplicationMissing
 	}
 
 	hasInvite, err := svc.guildRepo.HasInvite(guild.ID, charID)

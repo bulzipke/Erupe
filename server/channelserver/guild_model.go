@@ -115,19 +115,33 @@ func (gi *GuildIcon) Value() (valuer driver.Value, err error) {
 	return json.Marshal(gi)
 }
 
-func (g *Guild) Rank(mode cfg.Mode) uint16 {
-	rpMap := []uint32{
-		24, 48, 96, 144, 192, 240, 288, 360, 432,
-		504, 600, 696, 792, 888, 984, 1080, 1200,
+const returnGuildRank = 14
+
+// rankPoints reports the starting rank of automatic guilds for both RP scales.
+func (g *Guild) rankPoints(mode cfg.Mode) uint32 {
+	if g.ReturnType != 0 && mode >= cfg.G10 {
+		return guildRankThresholds(mode)[returnGuildRank-1]
 	}
+	return g.RankRP
+}
+
+func guildRankThresholds(mode cfg.Mode) [17]uint32 {
 	if mode <= cfg.Z2 {
-		rpMap = []uint32{
+		return [17]uint32{
 			3500, 6000, 8500, 11000, 13500, 16000, 20000, 24000, 28000,
 			33000, 38000, 43000, 48000, 55000, 70000, 90000, 120000,
 		}
 	}
-	for i, u := range rpMap {
-		if g.RankRP < u {
+	return [17]uint32{
+		24, 48, 96, 144, 192, 240, 288, 360, 432,
+		504, 600, 696, 792, 888, 984, 1080, 1200,
+	}
+}
+
+func (g *Guild) Rank(mode cfg.Mode) uint16 {
+	rp := g.rankPoints(mode)
+	for i, u := range guildRankThresholds(mode) {
+		if rp < u {
 			if mode <= cfg.S6 && i >= 12 {
 				return 12
 			} else if mode <= cfg.F5 && i >= 13 {

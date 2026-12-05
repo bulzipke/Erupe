@@ -251,7 +251,7 @@ func (r *FestaRepository) VoteTrial(charID uint32, trialID uint32) error {
 				SELECT fr.event_id, fr.guild_id, ft.id
 				FROM festa_registrations fr JOIN events e ON e.id=fr.event_id
 				JOIN guild_characters gc ON gc.guild_id=fr.guild_id AND gc.character_id=$2
-				JOIN guilds g ON g.id=fr.guild_id AND g.leader_id=$2
+				JOIN guilds g ON g.id=fr.guild_id AND g.leader_id=$2 AND g.return_type=0
 				JOIN festa_trials ft ON ft.id=$3 AND ft.objective BETWEEN 1 AND 4
 				WHERE fr.event_id=$1 AND clock_timestamp() < e.start_time + interval '165 hours'
 				ON CONFLICT(event_id,guild_id) DO UPDATE SET trial_id=EXCLUDED.trial_id`, r.eventID, charID, trialID)
@@ -264,8 +264,8 @@ func (r *FestaRepository) VoteTrial(charID uint32, trialID uint32) error {
 			}
 			return err
 		}
-		_, err := tx.Exec(`UPDATE guild_characters SET trial_vote=$1 WHERE character_id=$2`, trialID, charID)
-		return err
+		return requireGuildScopedMutation(tx.Exec(`UPDATE guild_characters gc SET trial_vote=$1
+			FROM guilds g WHERE gc.character_id=$2 AND g.id=gc.guild_id AND g.return_type=0`, trialID, charID))
 	})
 }
 
@@ -273,6 +273,10 @@ func (r *FestaRepository) VoteTrial(charID uint32, trialID uint32) error {
 func (r *FestaRepository) RegisterGuild(guildID uint32, team string) error {
 	return r.writeFesta(1<<1, func(tx *sqlx.Tx) error {
 		if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(1178940482,$1::integer)`, guildID); err != nil {
+			return err
+		}
+		var eligibleGuildID uint32
+		if err := tx.Get(&eligibleGuildID, `SELECT id FROM guilds WHERE id=$1 AND return_type=0 FOR SHARE`, guildID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO festa_registrations(guild_id,team,event_id)
@@ -291,8 +295,14 @@ func (r *FestaRepository) SubmitSouls(charID, guildID uint32, souls []uint16) er
 			var memberID uint32
 			if err := tx.QueryRow(`SELECT m.character_id FROM guild_characters m
 				JOIN festa_registrations r ON r.guild_id=m.guild_id
+				JOIN guilds g ON g.id=m.guild_id AND g.return_type=0
 				WHERE r.event_id=$1 AND r.guild_id=$2 AND m.character_id=$3 FOR SHARE OF m`,
 				r.eventID, guildID, charID).Scan(&memberID); err != nil {
+				return err
+			}
+		} else {
+			var eligibleGuildID uint32
+			if err := tx.Get(&eligibleGuildID, `SELECT id FROM guilds WHERE id=$1 AND return_type=0 FOR SHARE`, guildID); err != nil {
 				return err
 			}
 		}

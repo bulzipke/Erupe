@@ -7,6 +7,7 @@ import (
 // GuildMember represents a guild member with role and stats.
 type GuildMember struct {
 	GuildID         uint32     `db:"guild_id"`
+	ReturnType      uint8      `db:"return_type"`
 	CharID          uint32     `db:"character_id"`
 	JoinedAt        *time.Time `db:"joined_at"`
 	Souls           uint32     `db:"souls"`
@@ -26,7 +27,7 @@ type GuildMember struct {
 }
 
 func (gm *GuildMember) CanRecruit() bool {
-	if gm.IsApplicant {
+	if gm.IsApplicant || gm.ReturnType != 0 {
 		return false
 	}
 	if gm.Recruiter {
@@ -42,5 +43,5 @@ func (gm *GuildMember) CanRecruit() bool {
 }
 
 func (gm *GuildMember) IsSubLeader() bool {
-	return !gm.IsApplicant && gm.OrderIndex <= 3
+	return !gm.IsApplicant && gm.ReturnType == 0 && gm.OrderIndex <= 3
 }

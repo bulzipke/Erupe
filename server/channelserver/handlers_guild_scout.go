@@ -123,6 +123,10 @@ func handleMsgMhfGetGuildScoutList(s *Session, p mhfpacket.MHFPacket) {
 		}
 	}
 
+	if guildInfo.ReturnType != 0 {
+		doAckBufSucceed(s, pkt.AckHandle, make([]byte, 4))
+		return
+	}
 	invites, err := s.server.guildRepo.ListInvites(guildInfo.ID)
 	if err != nil {
 		s.logger.Error("failed to retrieve scout invites", zap.Error(err))

@@ -52,6 +52,7 @@ type Session struct {
 	questDeliveryListEpoch      uint64                    // Owned only under questDeliveryListMu.
 	questDeliveryDeparture      atomic.Pointer[questDeliveryDeparture]
 	questDeliveryReceipt        atomic.Pointer[questDeliveryReceipt]
+	questClearsExhausted        atomic.Uint32
 	questAccessSnapshot         atomic.Pointer[QuestAccessSnapshot]
 	questLicenseStarterPending  questLicenseStarterPending
 	questLicenseClientInventory atomic.Pointer[questLicenseClientInventory]
@@ -170,7 +171,6 @@ type Session struct {
 	activeQuestName      atomic.Value // string
 	integrityMu          sync.Mutex
 	integrityRelease     func()
-	clientEnv            atomic.Uint32 // last recorded client environment report: clientEnvSeen | debugger | tools, 0 until the first
 	closeOnce            sync.Once
 	logoutOnce           sync.Once
 	lifecycleMu          sync.Mutex

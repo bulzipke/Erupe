@@ -72,6 +72,7 @@ func (r *GuildRepository) CreateAdventureForGuild(guildID, actorCharID, destinat
 		WHERE EXISTS (
 			SELECT 1
 			FROM guild_characters gc
+			JOIN guilds g ON g.id = gc.guild_id AND g.return_type = 0
 			WHERE gc.guild_id = $1
 			  AND gc.character_id = $2
 		)

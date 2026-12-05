@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -110,90 +112,193 @@ func TestEnvToolsString(t *testing.T) {
 	}
 }
 
-func TestEnvReportsReachAttachedChannels(t *testing.T) {
+// sinkRecorder collects what the manager passes to its environment sink.
+type sinkRecorder struct {
+	mu      sync.Mutex
+	reports []EnvReport
+}
+
+func (r *sinkRecorder) add(e EnvReport) { r.mu.Lock(); r.reports = append(r.reports, e); r.mu.Unlock() }
+func (r *sinkRecorder) got() []EnvReport {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]EnvReport(nil), r.reports...)
+}
+
+func TestEnvReportsGoToTheSinkFirstThenChanges(t *testing.T) {
 	m, h, image, _ := fixture(t)
-	m.interval = 30 * time.Millisecond
+	m.interval = 20 * time.Millisecond
 	m.timeout = 500 * time.Millisecond
+	var rec sinkRecorder
+	m.SetEnvironmentSink(rec.add)
 	server, client := net.Pipe()
 	defer client.Close()
 	done := make(chan error, 1)
 	go func() { done <- m.Serve(server, h, testToken) }()
 
-	// Startup proof: one look, nothing seen.
-	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 0, 1) })
-
-	var mu sync.Mutex
-	var reports []Env
-	attached := make(chan error, 1)
-	var release func()
-	go func() {
-		var e error
-		release, e = m.AttachWithEnv(context.Background(), SessionKey(123, 456, testToken), func() {},
-			func(env Env) { mu.Lock(); reports = append(reports, env); mu.Unlock() })
-		attached <- e
-	}()
-	// The proof the channel login waits for carries a tool.
-	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 3, 2) })
-	if e := wait(t, attached); e != nil {
-		t.Fatal(e)
-	}
-	// A channel login that raced the startup proof is satisfied by it and gets
-	// the startup report first; the tool report then follows as a later one.
-	waitFor := func(n int) []Env {
-		deadline := time.Now().Add(time.Second)
-		for {
-			mu.Lock()
-			got := append([]Env(nil), reports...)
-			mu.Unlock()
-			if len(got) > 0 && got[0].Looks == 1 {
-				got = got[1:] // the startup report; every later proof here has two looks
-			}
-			if len(got) >= n || time.Now().After(deadline) {
-				return got
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	if got := waitFor(1); len(got) != 1 || got[0].Tools != 3 || got[0].Looks != 2 || got[0].Debugger || got[0].Span < 0 {
-		t.Fatalf("report at attach = %+v", got)
+	// No channel is bound yet: the player is still at the login screens.
+	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 0, 1) })  // first, clean
+	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 0, 9) })  // same state: nothing
+	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 0, 0) })  // no look: nothing
+	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 3, 10) }) // a tool appears
+	answer(t, client, func(ch []byte) []byte { return proof(ch, image) })                  // an older client's answer: nothing
+	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 3, 10) }) // still there: nothing
+	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, true, 3, 4) })   // a debugger joins
+	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 0, 10) }) // all gone
+	client.Close()
+	if e := wait(t, done); ReasonOf(e) != ReasonClosed {
+		t.Fatalf("connection end = %v", e)
 	}
 
-	// A later proof reaches the attached channel as well.
-	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, true, 0, 2) })
-	// An older client's plain proof is still accepted and reports nothing.
-	answer(t, client, func(ch []byte) []byte { return proof(ch, image) })
-	// One more round proves the plain one was acknowledged and the loop went on.
-	answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 16, 2) })
-	got := waitFor(3)
-	if len(got) != 3 || got[0].Tools != 3 || !got[1].Debugger || got[1].Tools != 0 || got[2].Tools != 16 || got[2].Span < 0 {
+	got := rec.got()
+	if len(got) != 4 {
 		t.Fatalf("reports = %+v", got)
 	}
-	release()
+	for _, r := range got {
+		if r.TokenID != 123 || r.CharacterID != 456 {
+			t.Fatalf("report names the wrong session: %+v", r)
+		}
+	}
+	first, tool, both, clean := got[0], got[1], got[2], got[3]
+	if !first.First || first.Tools != 0 || first.Debugger || first.Looks != 1 || first.Span != 0 {
+		t.Fatalf("first report = %+v", first)
+	}
+	if tool.First || tool.Tools != 3 || tool.Debugger || tool.Looks != 10 || tool.Span <= 0 {
+		t.Fatalf("tool report = %+v", tool)
+	}
+	if both.Tools != 3 || !both.Debugger || both.Looks != 4 {
+		t.Fatalf("debugger report = %+v", both)
+	}
+	if clean.Tools != 0 || clean.Debugger || clean.First {
+		t.Fatalf("clean report = %+v", clean)
+	}
 }
 
-func TestAttachWithoutEnvProofReportsNothing(t *testing.T) {
+func TestEnvReportsStartOverForEachGameRun(t *testing.T) {
+	m, h, image, _ := fixture(t)
+	m.interval = 20 * time.Millisecond
+	m.timeout = 500 * time.Millisecond
+	var rec sinkRecorder
+	m.SetEnvironmentSink(rec.add)
+	for run := 0; run < 2; run++ {
+		server, client := net.Pipe()
+		done := make(chan error, 1)
+		go func() { done <- m.Serve(server, h, testToken) }()
+		answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 1, 1) })
+		answer(t, client, func(ch []byte) []byte { return envProof(ch, image, false, 1, 1) })
+		client.Close()
+		wait(t, done)
+	}
+	got := rec.got()
+	if len(got) != 2 || !got[0].First || !got[1].First || got[0].Tools != 1 || got[1].Tools != 1 {
+		t.Fatalf("a new game run must report its first state again: %+v", got)
+	}
+}
+
+func TestPlainProofClientReportsNothing(t *testing.T) {
 	m, h, image, key := fixture(t)
-	m.interval = 30 * time.Millisecond
+	m.interval = 20 * time.Millisecond
+	m.timeout = 500 * time.Millisecond
+	var rec sinkRecorder
+	m.SetEnvironmentSink(rec.add)
+	server, client := net.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- m.Serve(server, h, testToken) }()
+	round(t, client, image, key)
+	round(t, client, image, key)
+	client.Close()
+	wait(t, done)
+	if got := rec.got(); len(got) != 0 {
+		t.Fatalf("a plain-proof client produced reports: %+v", got)
+	}
+}
+
+func TestReasonOfSeparatesFailedChecksFromGoneClients(t *testing.T) {
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
+	dead := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+	deadline := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{nil, ReasonClosed},
+		{io.EOF, ReasonClosed},
+		{reset, ReasonClosed},
+		{dead, ReasonClosed},
+		{net.ErrClosed, ReasonClosed},
+		{io.ErrClosedPipe, ReasonClosed},
+		{deadline, ReasonTimeout},
+		{ErrRejected, ReasonRejected},
+		{ErrBadProof, ReasonRejected},
+		{ErrUnknownBuild, ReasonRejected},
+		{ErrDuplicateSession, ReasonRejected},
+		{ErrUnsolicitedProof, ReasonRejected},
+		{ErrShutdown, ReasonShutdown},
+		{io.ErrShortWrite, ReasonError},
+	} {
+		if got := ReasonOf(c.err); got != c.want {
+			t.Fatalf("ReasonOf(%v) = %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+func TestChannelLearnsWhyTheIntegrityConnectionEnded(t *testing.T) {
+	m, h, image, key := fixture(t)
+	m.interval = 20 * time.Millisecond
 	m.timeout = 500 * time.Millisecond
 	server, client := net.Pipe()
-	defer client.Close()
-	go func() { _ = m.Serve(server, h, testToken) }()
+	done := make(chan error, 1)
+	go func() { done <- m.Serve(server, h, testToken) }()
 	round(t, client, image, key)
-	called := make(chan Env, 1)
+	reasons := make(chan error, 1)
 	attached := make(chan error, 1)
 	go func() {
-		_, e := m.AttachWithEnv(context.Background(), SessionKey(123, 456, testToken), func() {},
-			func(env Env) { called <- env })
+		_, e := m.Attach(context.Background(), SessionKey(123, 456, testToken), func(reason error) { reasons <- reason })
 		attached <- e
 	}()
 	round(t, client, image, key)
 	if e := wait(t, attached); e != nil {
 		t.Fatal(e)
 	}
+	client.Close() // the game exits
+	wait(t, done)
 	select {
-	case env := <-called:
-		t.Fatalf("a plain-proof client produced a report: %+v", env)
-	case <-time.After(20 * time.Millisecond):
+	case r := <-reasons:
+		if ReasonOf(r) != ReasonClosed {
+			t.Fatalf("a game exit was reported as %q (%v)", ReasonOf(r), r)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("channel never told")
+	}
+
+	// Server shutdown is its own reason.
+	s2, c2 := net.Pipe()
+	defer c2.Close()
+	d2 := make(chan error, 1)
+	go func() { d2 <- m.Serve(s2, h, testToken) }()
+	round(t, c2, image, key)
+	go func() {
+		_, e := m.Attach(context.Background(), SessionKey(123, 456, testToken), func(reason error) { reasons <- reason })
+		attached <- e
+	}()
+	round(t, c2, image, key)
+	if e := wait(t, attached); e != nil {
+		t.Fatal(e)
+	}
+	m.Close()
+	wait(t, d2)
+	if r := <-reasons; ReasonOf(r) != ReasonShutdown {
+		t.Fatalf("shutdown was reported as %v", r)
+	}
+}
+
+func TestUnknownBuildIsRefusedByName(t *testing.T) {
+	m, h, _, _ := fixture(t)
+	h.BuildID[0] ^= 1
+	server, client := net.Pipe()
+	defer client.Close()
+	if e := m.Serve(server, h, testToken); !errors.Is(e, ErrUnknownBuild) || ReasonOf(e) != ReasonRejected {
+		t.Fatalf("unknown build = %v", e)
 	}
 }
 

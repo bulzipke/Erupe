@@ -10,11 +10,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"erupe-ce/common/accountprivilege"
@@ -81,6 +84,55 @@ func (e Env) ToolsString() string {
 
 var ErrRejected = errors.New("client integrity rejected")
 
+// The specific refusals. errors.Is(err, ErrRejected) holds for each of them.
+var (
+	ErrUnknownBuild     = fmt.Errorf("%w: build not approved", ErrRejected)
+	ErrDuplicateSession = fmt.Errorf("%w: session already has an integrity connection", ErrRejected)
+	ErrBadProof         = fmt.Errorf("%w: proof did not verify", ErrRejected)
+	ErrUnsolicitedProof = fmt.Errorf("%w: proof sent without a challenge", ErrRejected)
+)
+
+// ErrShutdown ends every integrity connection when the server stops.
+var ErrShutdown = errors.New("client integrity: server shutting down")
+
+// Why an integrity connection ended, as ReasonOf names it.
+const (
+	// ReasonRejected: the client's answer or its session was refused.
+	ReasonRejected = "rejected"
+	// ReasonTimeout: the client did not answer a challenge in time.
+	ReasonTimeout = "timeout"
+	// ReasonClosed: the client closed or lost the connection, which is what
+	// a game exit, a crash or a network drop look like.
+	ReasonClosed = "closed"
+	// ReasonShutdown: the server is stopping.
+	ReasonShutdown = "shutdown"
+	// ReasonError: anything else, such as a server-side write failure.
+	ReasonError = "error"
+)
+
+// ReasonOf classifies why an integrity connection ended. Only ReasonRejected
+// and ReasonTimeout mean the client failed a check.
+func ReasonOf(err error) string {
+	switch {
+	case err == nil:
+		return ReasonClosed
+	case errors.Is(err, ErrShutdown):
+		return ReasonShutdown
+	case errors.Is(err, ErrRejected):
+		return ReasonRejected
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		// The read deadline set for a challenge passed.
+		return ReasonTimeout
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.ErrClosedPipe), errors.Is(err, net.ErrClosed),
+		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNABORTED),
+		errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ETIMEDOUT):
+		// ETIMEDOUT is the TCP stack giving up on a dead peer, not a
+		// challenge going unanswered.
+		return ReasonClosed
+	}
+	return ReasonError
+}
+
 type Build struct {
 	ID         string `json:"id"`
 	FileSHA256 string `json:"file_sha256"`
@@ -134,6 +186,25 @@ type Manager struct {
 	interval, timeout time.Duration
 	closed            bool
 	manifestPath      string
+	envSink           func(EnvReport)
+}
+
+// EnvReport is an environment report worth recording: the first one of an
+// integrity connection, which lasts one game run, and every later one that
+// differs from the report before it.
+type EnvReport struct {
+	TokenID, CharacterID uint32
+	Env
+	// First marks the first report of the integrity connection.
+	First bool
+}
+
+// SetEnvironmentSink sets where environment reports go. It is called from
+// the connection's own goroutine, so it should return quickly.
+func (m *Manager) SetEnvironmentSink(sink func(EnvReport)) {
+	m.mu.Lock()
+	m.envSink = sink
+	m.mu.Unlock()
 }
 
 func Load(path string, signer *accountprivilege.Signer, interval, timeout time.Duration) (*Manager, error) {
@@ -161,17 +232,13 @@ type Lease struct {
 	sequence uint32
 	closed   bool
 	next     uint64
-	watchers map[uint64]watcher
-	env      *Env // the latest report, nil until an env proof arrives
+	// watchers are the channel connections bound to the lease; each is told
+	// why the lease ended.
+	watchers map[uint64]func(reason error)
 }
 
-// watcher is one channel connection bound to a lease.
-type watcher struct {
-	disconnect func()
-	env        func(Env) // may be nil
-}
-
-func (l *Lease) fail() {
+// fail ends the lease once; the first reason is the one every watcher gets.
+func (l *Lease) fail(reason error) {
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -184,29 +251,8 @@ func (l *Lease) fail() {
 	l.watchers = nil
 	l.mu.Unlock()
 	l.conn.Close()
-	for _, w := range callbacks {
-		w.disconnect()
-	}
-}
-
-// report keeps the latest environment report and hands it to every channel
-// connection bound to the lease.
-func (l *Lease) report(e Env) {
-	l.mu.Lock()
-	if l.closed {
-		l.mu.Unlock()
-		return
-	}
-	l.env = &e
-	sinks := make([]func(Env), 0, len(l.watchers))
-	for _, w := range l.watchers {
-		if w.env != nil {
-			sinks = append(sinks, w.env)
-		}
-	}
-	l.mu.Unlock()
-	for _, f := range sinks {
-		f(e)
+	for _, disconnect := range callbacks {
+		disconnect(reason)
 	}
 }
 func (l *Lease) advance(seq uint32) {
@@ -223,15 +269,9 @@ func (l *Lease) advance(seq uint32) {
 // Attach requires a fresh server challenge before channel login proceeds. Each
 // connection gets its own watcher: an old channel's teardown cannot detach a
 // newly joined channel or clear a different session's integrity state.
-func (m *Manager) Attach(ctx context.Context, key Key, disconnect func()) (func(), error) {
-	return m.AttachWithEnv(ctx, key, disconnect, nil)
-}
-
-// AttachWithEnv is Attach for a connection that also wants the client's
-// environment reports: report is called with the one carried by the fresh
-// proof this call waited for, and again with every later one. A client that
-// sends plain proofs never triggers it.
-func (m *Manager) AttachWithEnv(ctx context.Context, key Key, disconnect func(), report func(Env)) (func(), error) {
+// disconnect is called with the reason (see ReasonOf) if the integrity
+// connection ends while the channel is bound to it.
+func (m *Manager) Attach(ctx context.Context, key Key, disconnect func(reason error)) (func(), error) {
 	m.mu.Lock()
 	l := m.sessions[key]
 	m.mu.Unlock()
@@ -258,12 +298,8 @@ func (m *Manager) AttachWithEnv(ctx context.Context, key Key, disconnect func(),
 		if l.sequence > seq {
 			l.next++
 			id := l.next
-			l.watchers[id] = watcher{disconnect, report}
-			latest := l.env
+			l.watchers[id] = disconnect
 			l.mu.Unlock()
-			if report != nil && latest != nil {
-				report(*latest)
-			}
 			return func() { l.mu.Lock(); delete(l.watchers, id); l.mu.Unlock() }, nil
 		}
 		changed := l.changed
@@ -289,7 +325,7 @@ func (m *Manager) Close() {
 	}
 	m.mu.Unlock()
 	for _, l := range ls {
-		l.fail()
+		l.fail(ErrShutdown)
 	}
 }
 func writeFull(c net.Conn, b []byte) error {
@@ -357,23 +393,29 @@ func proofEnv(b []byte) (Env, bool) {
 // Serve receives an authenticated hello only. A duplicate cannot replace a
 // healthy lease. Any later EOF, malformed proof, timeout or write failure
 // closes all channel connections bound to this exact token/character session.
-func (m *Manager) Serve(conn net.Conn, h Hello, token string) error {
+// The returned error says why the connection ended (see ReasonOf).
+func (m *Manager) Serve(conn net.Conn, h Hello, token string) (err error) {
 	if !h.Authenticate(token) {
 		return ErrRejected
 	}
 	m.mu.Lock()
 	image, ok := m.builds[h.BuildID]
+	sink := m.envSink
 	m.mu.Unlock()
 	if !ok {
-		return ErrRejected
+		return ErrUnknownBuild
 	}
 	key := SessionKey(h.TokenID, h.CharacterID, token)
-	l := &Lease{conn: conn, done: make(chan struct{}), wake: make(chan struct{}, 1), changed: make(chan struct{}), watchers: make(map[uint64]watcher)}
+	l := &Lease{conn: conn, done: make(chan struct{}), wake: make(chan struct{}, 1), changed: make(chan struct{}), watchers: make(map[uint64]func(error))}
 	// Reserve even before proof to cap one authenticated stream per session.
 	m.mu.Lock()
-	if m.closed || m.sessions[key] != nil {
+	if m.closed {
 		m.mu.Unlock()
-		return ErrRejected
+		return ErrShutdown
+	}
+	if m.sessions[key] != nil {
+		m.mu.Unlock()
+		return ErrDuplicateSession
 	}
 	m.sessions[key] = l
 	m.mu.Unlock()
@@ -414,7 +456,7 @@ func (m *Manager) Serve(conn net.Conn, h Hello, token string) error {
 		}
 	}()
 	defer func() {
-		l.fail()
+		l.fail(err)
 		<-readerDone
 		m.mu.Lock()
 		if m.sessions[key] == l {
@@ -423,6 +465,8 @@ func (m *Manager) Serve(conn net.Conn, h Hello, token string) error {
 		m.mu.Unlock()
 	}()
 	var lastProof time.Time
+	var reported bool
+	var lastEnv uint16
 	for seq := uint32(1); seq != 0; seq++ {
 		if err := conn.SetDeadline(time.Now().Add(m.timeout)); err != nil {
 			return err
@@ -445,12 +489,32 @@ func (m *Manager) Serve(conn net.Conn, h Hello, token string) error {
 		}
 		proof := received.data
 		if !verifyProof(proof, challenge, image, token) {
-			return ErrRejected
+			return ErrBadProof
 		}
+		// A verified report counts even if the connection drops before the
+		// acknowledgement goes out. The first report of the connection is
+		// passed on even when clean, so a clean game run differs from one whose
+		// client never reported; after that only changes are. A report without
+		// a look says nothing.
+		now := time.Now()
+		if env, ok := proofEnv(proof); ok && env.Looks != 0 {
+			if !lastProof.IsZero() {
+				env.Span = now.Sub(lastProof)
+			}
+			state := uint16(env.Tools)
+			if env.Debugger {
+				state |= 1 << 8
+			}
+			if sink != nil && (!reported || state != lastEnv) {
+				sink(EnvReport{TokenID: h.TokenID, CharacterID: h.CharacterID, Env: env, First: !reported})
+			}
+			reported, lastEnv = true, state
+		}
+		lastProof = now
 		var resource []byte
 		if len(proof) == resourceProofSize {
 			if seq != 1 {
-				return ErrRejected
+				return ErrBadProof
 			}
 			resource, err = m.resourceReply(challenge, proof)
 			if err != nil {
@@ -469,16 +533,6 @@ func (m *Manager) Serve(conn net.Conn, h Hello, token string) error {
 		if err = conn.SetDeadline(time.Time{}); err != nil {
 			return err
 		}
-		// Report before advancing, so a channel login waiting on this proof
-		// finds its report already in place.
-		now := time.Now()
-		if env, ok := proofEnv(proof); ok {
-			if !lastProof.IsZero() {
-				env.Span = now.Sub(lastProof)
-			}
-			l.report(env)
-		}
-		lastProof = now
 		l.advance(seq)
 		timer := time.NewTimer(m.interval)
 		select {
@@ -489,7 +543,7 @@ func (m *Manager) Serve(conn net.Conn, h Hello, token string) error {
 			if extra.err != nil {
 				return extra.err
 			}
-			return ErrRejected // Unsolicited or repeated proof between challenges.
+			return ErrUnsolicitedProof // A proof between challenges.
 		case <-l.done:
 			timer.Stop()
 			return net.ErrClosed

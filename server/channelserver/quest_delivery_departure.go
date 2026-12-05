@@ -87,16 +87,23 @@ func (s *Session) admitQuestDeliveryWithReturnLocked(stage *Stage, alreadyClient
 		nativeIntrusionResultID = s.nativeIntrusionResultFromSetup(stage.id, setup)
 		if decoded {
 			caravanCourseID = s.nativeCaravanCourse(setup)
+			if !s.questClearsAvailable(questID) {
+				return false
+			}
 		}
 		if policies && (!decoded || !s.allowsQuestDeparture(questID, caravanCourseID, now) || !s.allowsQuestAccessSnapshot(access, int(questID), now)) || decoded && !s.allowsReturnQuestSnapshot(preparedReturn, int(questID), now) {
 			return false
 		}
 	}
-	if !policies && preparedReturn == nil {
+	trackClear := s.tracksLimitedQuest(questID)
+	if !policies && preparedReturn == nil && !trackClear {
 		// No added restriction for an ordinary/unknown legacy run when the
 		// optional reader is unavailable. A known Return ID was denied above;
 		// late Return setup still requires its own same-stage pinned evidence.
 		s.questDeliveryDeparture.Store(nil)
+		if previous := s.questDeliveryReceipt.Load(); previous != nil && s.tracksLimitedQuest(previous.questID) {
+			s.questDeliveryReceipt.CompareAndSwap(previous, nil)
+		}
 		return true
 	}
 	receipt := &questDeliveryReceipt{admittedAt: now, questID: questID, accessSnapshot: access, returnEligibility: preparedReturn, nativeIntrusionResultID: nativeIntrusionResultID, caravanCourseID: caravanCourseID}
@@ -119,7 +126,7 @@ func (s *Session) validateQuestDeliverySetupLocked(stage *Stage, pkt *mhfpacket.
 	if !s.returnQuestSetupAllowedLocked(stage, questID, decoded) {
 		return false, nil
 	}
-	if !s.questEntryPoliciesEnabled() && (!decoded || !isReturnWorldQuest(int(questID))) {
+	if !s.questEntryPoliciesEnabled() && (!decoded || (!isReturnWorldQuest(int(questID)) && !s.tracksLimitedQuest(questID))) {
 		return true, nil
 	}
 	var caravanCourseID uint16
@@ -142,6 +149,14 @@ func (s *Session) validateQuestDeliverySetupLocked(stage *Stage, pkt *mhfpacket.
 	var rejected []questDeliveryDepartureRejection
 	for participant := range stage.clients {
 		old := participant.questDeliveryDeparture.Load()
+		// Without a delivery catalogue, bind late setup only after a real
+		// limited quest is identified while this character is in the stage.
+		if old == nil && decoded && !participant.questEntryPoliciesEnabled() && participant.tracksLimitedQuest(questID) {
+			old = &questDeliveryDeparture{stage: stage, admittedAt: time.Now(), receipt: participant.questDeliveryReceipt.Load()}
+			if !participant.questDeliveryDeparture.CompareAndSwap(nil, old) {
+				continue
+			}
+		}
 		if old != nil && old.stage != stage {
 			// The participant is concurrently leaving this stage. Its new stamp
 			// belongs to another transfer and must not be overwritten or closed.
@@ -151,7 +166,7 @@ func (s *Session) validateQuestDeliverySetupLocked(stage *Stage, pkt *mhfpacket.
 			// Keep an already validated run intact; discard the bad update.
 			continue
 		}
-		if !decoded || old == nil || old.admittedAt.IsZero() || !participant.allowsQuestDeparture(questID, caravanCourseID, old.admittedAt) || !participant.allowsQuestAccessSnapshot(old.accessSnapshot, int(questID), old.admittedAt) {
+		if !decoded || old == nil || old.admittedAt.IsZero() || (old.questID == 0 && !participant.questClearsAvailable(questID)) || !participant.allowsQuestDeparture(questID, caravanCourseID, old.admittedAt) || !participant.allowsQuestAccessSnapshot(old.accessSnapshot, int(questID), old.admittedAt) {
 			rejected = append(rejected, questDeliveryDepartureRejection{participant, old})
 			delete(stage.clients, participant)
 			continue

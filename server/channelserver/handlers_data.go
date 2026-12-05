@@ -172,6 +172,27 @@ func handleMsgMhfSavedata(s *Session, p mhfpacket.MHFPacket) {
 		return
 	}
 	characterSaveData.updateStructWithSaveData()
+	if characterSaveData.Mode == cfg.ZZ {
+		receipt := s.questDeliveryReceipt.Load()
+		var admitted uint16
+		if receipt != nil && !receipt.admittedAt.IsZero() {
+			admitted = receipt.questID
+		}
+		id, clearErr := reconcileQuestClearOverflow(prevSave, characterSaveData.decompSave, admitted)
+		if clearErr != nil {
+			s.logger.Warn("Rejected quest clear count", zap.Error(clearErr))
+			doAckSimpleFail(s, pkt.AckHandle, make([]byte, 4))
+			return
+		}
+		if id != 0 {
+			for _, field := range zzClearFields {
+				if field.id == id {
+					characterSaveData.questClear = &questClearReceipt{id, receipt.admittedAt, field.count(characterSaveData.decompSave)}
+					break
+				}
+			}
+		}
+	}
 	s.preserveIntrusionKeyProgress(characterSaveData, prevKeyQuestFlags)
 	characterSaveData.preserveFirstIntrusionSeen(prevFirstIntrusionSeen)
 
@@ -252,6 +273,9 @@ func handleMsgMhfSavedata(s *Session, p mhfpacket.MHFPacket) {
 			s.logger.Error("Failed to save character data", zap.Error(err))
 			doAckSimpleFail(s, pkt.AckHandle, make([]byte, 4))
 			return
+		}
+		if characterSaveData.Mode == cfg.ZZ {
+			s.updateQuestClearLimits(characterSaveData.decompSave)
 		}
 		s.logger.Info("Wrote recompressed savedata back to DB.")
 	} else {
@@ -473,6 +497,9 @@ func handleMsgMhfLoaddata(s *Session, p mhfpacket.MHFPacket) {
 			return
 		}
 		s.questLicenseClientInventory.Store(&questLicenseClientInventory{characterID: s.charID, baseline: *characterSaveData.starterEpoch})
+	}
+	if characterSaveData.Mode == cfg.ZZ {
+		s.updateQuestClearLimits(characterSaveData.decompSave)
 	}
 	doAckBufSucceed(s, pkt.AckHandle, characterSaveData.compSave)
 	s.playtime = characterSaveData.Playtime

@@ -267,7 +267,7 @@ func TestReturnGuildMoveConcurrentCapacityAllocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 59; i++ {
+	for i := 0; i < returnGuildMemberLimit-1; i++ {
 		charID := CreateTestCharacter(t, db, userID, fmt.Sprintf("Member%d", i))
 		if err = repo.AddMember(id, charID); err != nil {
 			t.Fatal(err)
@@ -286,8 +286,8 @@ func TestReturnGuildMoveConcurrentCapacityAllocation(t *testing.T) {
 	}
 	wg.Wait()
 	var correct bool
-	if err = db.Get(&correct, `SELECT COUNT(*)=2 AND SUM(n)=61 AND MAX(n)=60 FROM
-		(SELECT COUNT(*) n FROM guild_characters GROUP BY guild_id) counts`); err != nil || !correct {
+	if err = db.Get(&correct, `SELECT COUNT(*)=2 AND SUM(n)=$1+1 AND MAX(n)=$1 FROM
+		(SELECT COUNT(*) n FROM guild_characters GROUP BY guild_id) counts`, returnGuildMemberLimit); err != nil || !correct {
 		t.Fatal("allocation exceeded member limit or lost join", correct, err)
 	}
 }

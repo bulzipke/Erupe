@@ -41,7 +41,7 @@ func (r *GuildRepository) ListAlliances() ([]*GuildAlliance, error) {
 	var alliances []*GuildAlliance
 	for _, row := range rows {
 		alliance, err := r.populateAllianceGuilds(row)
-		if err != nil {
+		if err != nil || alliance == nil {
 			continue
 		}
 		alliances = append(alliances, alliance)
@@ -51,8 +51,10 @@ func (r *GuildRepository) ListAlliances() ([]*GuildAlliance, error) {
 
 // CreateAlliance creates a new guild alliance with the given parent guild.
 func (r *GuildRepository) CreateAlliance(name string, parentGuildID uint32) error {
-	_, err := r.db.Exec("INSERT INTO guild_alliances (name, parent_id) VALUES ($1, $2)", name, parentGuildID)
-	return err
+	return requireGuildScopedMutation(r.db.Exec(`
+		INSERT INTO guild_alliances (name, parent_id)
+		SELECT $1, id FROM guilds WHERE id = $2 AND return_type = 0
+	`, name, parentGuildID))
 }
 
 // CreateAllianceForMember checks the current guild leader and serializes
@@ -75,6 +77,7 @@ func (r *GuildRepository) CreateAllianceForMember(name string, parentGuildID, ac
 			JOIN guilds g ON g.id = gc.guild_id AND g.leader_id = gc.character_id
 			WHERE gc.guild_id = $2
 			  AND gc.character_id = $3
+			  AND g.return_type = 0
 		)
 		AND NOT EXISTS (
 			SELECT 1 FROM guild_alliances
@@ -176,6 +179,9 @@ func (r *GuildRepository) populateAllianceGuilds(alliance *GuildAlliance) (*Guil
 	if parentGuild == nil {
 		return nil, fmt.Errorf("alliance %d references non-existent parent guild %d", alliance.ID, alliance.ParentGuildID)
 	}
+	if parentGuild.ReturnType != 0 {
+		return nil, nil
+	}
 	alliance.ParentGuild = *parentGuild
 	alliance.TotalMembers += parentGuild.MemberCount
 
@@ -187,8 +193,12 @@ func (r *GuildRepository) populateAllianceGuilds(alliance *GuildAlliance) (*Guil
 		if subGuild1 == nil {
 			return nil, fmt.Errorf("alliance %d references non-existent sub guild 1 %d", alliance.ID, alliance.SubGuild1ID)
 		}
-		alliance.SubGuild1 = *subGuild1
-		alliance.TotalMembers += subGuild1.MemberCount
+		if subGuild1.ReturnType == 0 {
+			alliance.SubGuild1 = *subGuild1
+			alliance.TotalMembers += subGuild1.MemberCount
+		} else {
+			alliance.SubGuild1ID = 0
+		}
 	}
 
 	if alliance.SubGuild2ID > 0 {
@@ -199,8 +209,12 @@ func (r *GuildRepository) populateAllianceGuilds(alliance *GuildAlliance) (*Guil
 		if subGuild2 == nil {
 			return nil, fmt.Errorf("alliance %d references non-existent sub guild 2 %d", alliance.ID, alliance.SubGuild2ID)
 		}
-		alliance.SubGuild2 = *subGuild2
-		alliance.TotalMembers += subGuild2.MemberCount
+		if subGuild2.ReturnType == 0 {
+			alliance.SubGuild2 = *subGuild2
+			alliance.TotalMembers += subGuild2.MemberCount
+		} else {
+			alliance.SubGuild2ID = 0
+		}
 	}
 
 	return alliance, nil

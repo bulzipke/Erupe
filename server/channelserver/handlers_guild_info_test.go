@@ -44,7 +44,7 @@ func TestInfoGuild_ReturnType(t *testing.T) {
 					now := time.Now()
 					guild := &Guild{
 						ID: 10, Name: "Guild", Comment: "Comment", ReturnType: tc.returnType,
-						CreatedAt: now, RoomExpiry: now, EventRP: 1234,
+						CreatedAt: now, RoomExpiry: now, EventRP: 1234, RankRP: 1200,
 					}
 					guild.LeaderName = "Leader"
 					server.guildRepo = &mockGuildRepo{
@@ -59,6 +59,12 @@ func TestInfoGuild_ReturnType(t *testing.T) {
 					offset := 44 + len(guild.Name) + len(guild.Comment) + len(guild.LeaderName)
 					if ack.AckHandle != 100 || ack.ErrorCode != 0 || !ack.IsBufferResponse || len(ack.Payload) < offset+8 {
 						t.Fatalf("invalid guild info response: %+v", ack)
+					}
+					if tc.returnType != 0 {
+						rank := byteframe.NewByteFrameFromBytes(ack.Payload[8:]).ReadUint16()
+						if rank != 14 {
+							t.Fatalf("temporary guild rank = %d, want 14", rank)
+						}
 					}
 					bf := byteframe.NewByteFrameFromBytes(ack.Payload[offset:])
 					if got := bf.ReadUint8(); got != tc.want {

@@ -32,8 +32,9 @@ func (r *GuildRepository) ApplyToAlliance(allianceID, guildID, actorCharID uint3
 		SELECT g.id, ga.id
 		FROM guilds g
 		JOIN guild_characters gc ON gc.guild_id = g.id AND gc.character_id = g.leader_id
-		CROSS JOIN guild_alliances ga
-		WHERE g.id = $2 AND g.leader_id = $3 AND ga.id = $1
+		JOIN guild_alliances ga ON ga.id = $1
+		JOIN guilds parent ON parent.id = ga.parent_id AND parent.return_type = 0
+		WHERE g.id = $2 AND g.leader_id = $3 AND g.return_type = 0
 		  AND ga.recruiting
 		  AND (ga.sub1_id IS NULL OR ga.sub2_id IS NULL)
 		  AND NOT EXISTS (
@@ -63,7 +64,7 @@ func (r *GuildRepository) DecideAllianceApplication(allianceID, parentGuildID, a
 		USING guild_alliances ga, guilds g, guild_characters gc
 		WHERE app.alliance_id = $1 AND app.guild_id = $3
 		  AND ga.id = app.alliance_id AND ga.parent_id = $2
-		  AND g.id = ga.parent_id AND g.leader_id = $4
+		  AND g.id = ga.parent_id AND g.leader_id = $4 AND g.return_type = 0
 		  AND gc.guild_id = g.id AND gc.character_id = g.leader_id
 	`, allianceID, parentGuildID, applicantGuildID, actorCharID)); err != nil {
 		return err
@@ -75,6 +76,7 @@ func (r *GuildRepository) DecideAllianceApplication(allianceID, parentGuildID, a
 			    sub2_id = CASE WHEN ga.sub1_id IS NULL THEN ga.sub2_id ELSE $2::integer END
 			WHERE ga.id = $1
 			  AND (ga.sub1_id IS NULL OR ga.sub2_id IS NULL)
+			  AND EXISTS (SELECT 1 FROM guilds WHERE id = $2 AND return_type = 0)
 			  AND NOT EXISTS (
 			      SELECT 1 FROM guild_alliances WHERE $2 IN (parent_id, sub1_id, sub2_id)
 			  )
@@ -102,7 +104,7 @@ func (r *GuildRepository) ListAllianceApplicants(allianceID uint32) ([]Guild, er
 		FROM guild_alliance_applications app
 		JOIN guilds g ON g.id = app.guild_id
 		JOIN characters c ON c.id = g.leader_id
-		WHERE app.alliance_id = $1
+		WHERE app.alliance_id = $1 AND g.return_type = 0
 		  AND EXISTS (
 		      SELECT 1 FROM guild_characters gc WHERE gc.guild_id = g.id AND gc.character_id = g.leader_id
 		  )

@@ -60,7 +60,7 @@ func pallonePostgres(t *testing.T) *sqlx.DB {
 		admin.Close()
 	})
 	_, err = db.Exec(`CREATE TABLE characters(id integer PRIMARY KEY,name text NOT NULL,deleted boolean NOT NULL DEFAULT false);
-		CREATE TABLE guilds(id bigint PRIMARY KEY,name text NOT NULL);
+		CREATE TABLE guilds(id bigint PRIMARY KEY,name text NOT NULL,return_type smallint NOT NULL DEFAULT 0);
 		CREATE TABLE guild_characters(character_id integer PRIMARY KEY REFERENCES characters(id),guild_id bigint REFERENCES guilds(id));
 		INSERT INTO characters(id,name) VALUES(100,'A'),(101,'B'),(102,'C'),(103,'D');
 		INSERT INTO guilds VALUES(10,'Alpha'),(20,'Beta');
@@ -186,6 +186,34 @@ func TestPallonePostgresLedgerAndRankings(t *testing.T) {
 	scores, err = r.GetPalloneScores(e.ID, 100)
 	if err != nil || scores[0].Total != 5500 {
 		t.Fatalf("new round leaked into old score: %+v %v", scores, err)
+	}
+}
+
+func TestPallonePostgresReturnGuildScoresOnlyForTheHunter(t *testing.T) {
+	r, db, e, now := palloneRepoFixture(t)
+	if _, err := db.Exec(`UPDATE guilds SET return_type=2 WHERE id=10`); err != nil {
+		t.Fatal(err)
+	}
+	receipt := palloneReceipt(e, 100, 1, 1, now)
+	submission := PalloneSubmission{BaseScore: 1000, GuildID: 10}
+	if _, err := r.SettlePalloneResult(receipt, submission, now); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := r.SettlePalloneResult(receipt, submission, now); err != nil || !result.Duplicate {
+		t.Fatalf("return guild score retry: %+v, %v", result, err)
+	}
+	ranks, err := r.GetPallonePersonalRanking(e.ID, nil, 0, 100)
+	if err != nil || len(ranks) != 1 || ranks[0].Score != 1000 {
+		t.Fatalf("personal result missing: %+v, %v", ranks, err)
+	}
+	rows, err := r.GetPalloneGuildRanking(e.ID, nil)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("temporary guild appeared in guild standings: %+v, %v", rows, err)
+	}
+	var credited bool
+	if err := db.Get(&credited, `SELECT EXISTS(SELECT 1 FROM pallone_results WHERE guild_id IS NOT NULL)
+		OR EXISTS(SELECT 1 FROM pallone_guild_contributions)`); err != nil || credited {
+		t.Fatalf("temporary guild received score or contributions: %v, %v", credited, err)
 	}
 }
 

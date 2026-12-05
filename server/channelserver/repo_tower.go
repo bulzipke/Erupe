@@ -482,7 +482,7 @@ func (r *TowerRepository) SubmitTenrouiraiProgress(guildID, charID uint32, stats
 		return err
 	}
 	var page int
-	if err := tx.QueryRow(`SELECT COALESCE(tower_mission_page, 1) FROM guilds WHERE id=$1 FOR UPDATE`, guildID).Scan(&page); err != nil {
+	if err := tx.QueryRow(`SELECT COALESCE(tower_mission_page, 1) FROM guilds WHERE id=$1 AND return_type=0 FOR UPDATE`, guildID).Scan(&page); err != nil {
 		return err
 	}
 	if page < 1 || page > len(tenrouiraiData)/3 {
@@ -512,7 +512,7 @@ func (r *TowerRepository) SubmitTenrouiraiProgress(guildID, charID uint32, stats
 // GetTenrouiraiProgress returns the guild's tower mission page and aggregated mission scores.
 func (r *TowerRepository) GetTenrouiraiProgress(guildID uint32) (TenrouiraiProgressData, error) {
 	var p TenrouiraiProgressData
-	if err := r.db.QueryRow(`SELECT COALESCE(tower_mission_page, 1) FROM guilds WHERE id=$1`, guildID).Scan(&p.Page); err != nil {
+	if err := r.db.QueryRow(`SELECT COALESCE(tower_mission_page, 1) FROM guilds WHERE id=$1 AND return_type=0`, guildID).Scan(&p.Page); err != nil {
 		return p, err
 	}
 	err := r.db.QueryRow(
@@ -529,7 +529,9 @@ func (r *TowerRepository) GetTenrouiraiMissionScores(guildID uint32, missionInde
 	}
 	rows, err := r.db.Query(
 		fmt.Sprintf(
-			`SELECT name, tower_mission_%d FROM guild_characters gc INNER JOIN characters c ON gc.character_id = c.id WHERE guild_id=$1 AND tower_mission_%d IS NOT NULL ORDER BY tower_mission_%d DESC`,
+			`SELECT c.name, tower_mission_%d FROM guild_characters gc JOIN characters c ON gc.character_id = c.id
+			JOIN guilds g ON g.id=gc.guild_id AND g.return_type=0
+			WHERE gc.guild_id=$1 AND tower_mission_%d IS NOT NULL ORDER BY tower_mission_%d DESC`,
 			missionIndex, missionIndex, missionIndex,
 		),
 		guildID,
@@ -552,13 +554,13 @@ func (r *TowerRepository) GetTenrouiraiMissionScores(guildID uint32, missionInde
 // GetGuildTowerRP returns the guild's tower RP.
 func (r *TowerRepository) GetGuildTowerRP(guildID uint32) (uint32, error) {
 	var rp uint32
-	err := r.db.QueryRow(`SELECT tower_rp FROM guilds WHERE id=$1`, guildID).Scan(&rp)
+	err := r.db.QueryRow(`SELECT tower_rp FROM guilds WHERE id=$1 AND return_type=0`, guildID).Scan(&rp)
 	return rp, err
 }
 
 // GetGuildTowerPageAndRP returns the guild's tower mission page and donated RP.
 func (r *TowerRepository) GetGuildTowerPageAndRP(guildID uint32) (page int, donated int, err error) {
-	err = r.db.QueryRow(`SELECT tower_mission_page, tower_rp FROM guilds WHERE id=$1`, guildID).Scan(&page, &donated)
+	err = r.db.QueryRow(`SELECT tower_mission_page, tower_rp FROM guilds WHERE id=$1 AND return_type=0`, guildID).Scan(&page, &donated)
 	return
 }
 
@@ -572,7 +574,7 @@ func (r *TowerRepository) AdvanceTenrouiraiPage(guildID uint32) error {
 	if err = r.checkTowerRound(tx); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE guilds SET tower_mission_page=tower_mission_page+1 WHERE id=$1`, guildID); err != nil {
+	if err := requireGuildScopedMutation(tx.Exec(`UPDATE guilds SET tower_mission_page=tower_mission_page+1 WHERE id=$1 AND return_type=0`, guildID)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE guild_characters SET tower_mission_1=NULL, tower_mission_2=NULL, tower_mission_3=NULL WHERE guild_id=$1`, guildID); err != nil {
@@ -583,6 +585,5 @@ func (r *TowerRepository) AdvanceTenrouiraiPage(guildID uint32) error {
 
 // DonateGuildTowerRP adds RP to the guild's tower total.
 func (r *TowerRepository) DonateGuildTowerRP(guildID uint32, rp uint16) error {
-	_, err := r.execTowerRound(`UPDATE guilds SET tower_rp=tower_rp+$1 WHERE id=$2`, rp, guildID)
-	return err
+	return requireGuildScopedMutation(r.execTowerRound(`UPDATE guilds SET tower_rp=tower_rp+$1 WHERE id=$2 AND return_type=0`, rp, guildID))
 }

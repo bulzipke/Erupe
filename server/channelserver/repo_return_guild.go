@@ -12,7 +12,7 @@ import (
 )
 
 const returnGuildLockNamespace = 0x5254474c // RTGL: rare automatic-guild transitions only.
-const returnGuildMemberLimit = 60           // Preserve the existing Erupe allocation policy.
+const returnGuildMemberLimit = 30
 
 var errReturnGuildChanged = errors.New("guild membership or capacity changed; retry")
 

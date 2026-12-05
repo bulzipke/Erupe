@@ -1,10 +1,12 @@
 package channelserver
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"erupe-ce/common/byteframe"
 	"erupe-ce/network/mhfpacket"
@@ -103,21 +105,18 @@ func TestReturnGuildLeaderlessLookupAndMembership(t *testing.T) {
 				t.Fatal(g, err)
 			}
 			member, err := repo.GetCharacterMembership(charID)
-			if err != nil || member == nil || member.GuildID != id || member.IsLeader || member.IsApplicant {
+			if err != nil || member == nil || member.GuildID != id || member.IsLeader || member.IsApplicant ||
+				member.IsSubLeader() || member.CanRecruit() {
 				t.Fatal(member, err)
 			}
 			all, err := repo.ListAll()
 			if err != nil {
 				t.Fatal(err)
 			}
-			count := 0
 			for _, guild := range all {
 				if guild.ID == id {
-					count++
+					t.Fatal("temporary guild appeared in the public directory")
 				}
-			}
-			if count != 1 {
-				t.Fatal("temporary guild not listed once", count)
 			}
 			if err = repo.RemoveCharacter(id, charID); err != nil {
 				t.Fatal(err)
@@ -179,7 +178,7 @@ func TestReturnGuildAddMemberConcurrentCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 59; i++ {
+	for i := 0; i < returnGuildMemberLimit-1; i++ {
 		charID := CreateTestCharacter(t, db, userID, fmt.Sprintf("Member%d", i))
 		if err = repo.AddMember(id, charID); err != nil {
 			t.Fatal(err)
@@ -216,7 +215,7 @@ func TestReturnGuildAddMemberConcurrentCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err = db.Get(&count, `SELECT COUNT(*) FROM guild_characters WHERE guild_id=$1`, id); err != nil || count != 60 {
+	if err = db.Get(&count, `SELECT COUNT(*) FROM guild_characters WHERE guild_id=$1`, id); err != nil || count != returnGuildMemberLimit {
 		t.Fatal(count, err)
 	}
 }
@@ -287,5 +286,121 @@ func TestReturnGuildEntryPostgresInfoResponse(t *testing.T) {
 	}
 	if s.closed.Load() || len(s.sendPackets) != 0 {
 		t.Fatal("unexpected disconnect or extra message")
+	}
+}
+
+func TestReturnGuildPublicDirectoryAndMemberInfo(t *testing.T) {
+	repo, db, ordinaryID, leaderID := setupGuildRepo(t)
+	userID := CreateTestUser(t, db, "return_directory")
+	memberID := CreateTestCharacter(t, db, userID, "ReturnDirectory")
+	returnID, err := repo.JoinReturnGuild(memberID, 2, "Temporary %d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := guildInfoServer()
+	server.guildRepo = repo
+	outsider := createMockSession(leaderID, server)
+	member := createMockSession(memberID, server)
+
+	handleMsgMhfEnumerateGuild(outsider, &mhfpacket.MsgMhfEnumerateGuild{Type: mhfpacket.ENUMERATE_GUILD_TYPE_ORDER_RANK})
+	list := byteframe.NewByteFrameFromBytes(readAck(t, outsider).Payload)
+	if count, next, id := list.ReadUint16(), list.ReadBool(), list.ReadUint32(); count != 1 || next || id != ordinaryID {
+		t.Fatalf("directory returned count=%d, next=%v, first guild=%d", count, next, id)
+	}
+	handleMsgMhfInfoGuild(outsider, &mhfpacket.MsgMhfInfoGuild{GuildID: returnID})
+	detail := byteframe.NewByteFrameFromBytes(readAck(t, outsider).Payload)
+	if detail.ReadUint32() != 0 || outsider.prevGuildID != 0 {
+		t.Fatal("outsider could open return guild details")
+	}
+	handleMsgMhfEnumerateGuildMember(outsider, &mhfpacket.MsgMhfEnumerateGuildMember{GuildID: returnID})
+	if got := byteframe.NewByteFrameFromBytes(readAck(t, outsider).Payload).ReadUint16(); got != 0 {
+		t.Fatalf("outsider saw %d return guild members", got)
+	}
+	handleMsgMhfInfoGuild(member, &mhfpacket.MsgMhfInfoGuild{GuildID: returnID})
+	if got := byteframe.NewByteFrameFromBytes(readAck(t, member).Payload).ReadUint32(); got != returnID {
+		t.Fatalf("guild member could not open own details: %d", got)
+	}
+	handleMsgMhfEnumerateGuildMember(member, &mhfpacket.MsgMhfEnumerateGuildMember{GuildID: returnID})
+	if got := byteframe.NewByteFrameFromBytes(readAck(t, member).Payload).ReadUint16(); got != 1 {
+		t.Fatalf("guild member saw %d return guild members", got)
+	}
+}
+
+func TestReturnGuildRejectsStandardManagementAndEvents(t *testing.T) {
+	repo, db, ordinaryID, leaderID := setupGuildRepo(t)
+	userID := CreateTestUser(t, db, "return_permissions")
+	memberID := CreateTestCharacter(t, db, userID, "ReturnPerms")
+	returnID, err := repo.JoinReturnGuild(memberID, 2, "Temporary %d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Imported records can retain ordinary guild leadership and invitations.
+	returnGuildTestExec(t, db, `UPDATE guilds SET leader_id=$2 WHERE id=$1`, returnID, memberID)
+	returnGuildTestExec(t, db, `UPDATE guild_characters SET recruiter=true WHERE character_id=$1`, memberID)
+	returnGuildTestExec(t, db, `INSERT INTO guild_invites(guild_id,character_id,actor_id) VALUES($1,$2,$3)`, returnID, leaderID, memberID)
+	member, err := repo.GetCharacterMembership(memberID)
+	if err != nil || member == nil || member.IsLeader || member.IsSubLeader() || member.CanRecruit() {
+		t.Fatalf("temporary member acquired leadership: %+v, %v", member, err)
+	}
+	if err := repo.CreateAllianceForMember("Invalid alliance", returnID, memberID); !errors.Is(err, errGuildScopedMutationRejected) {
+		t.Fatalf("temporary guild alliance creation: %v", err)
+	}
+	if err := repo.CreateAllianceForMember("Ordinary alliance", ordinaryID, leaderID); err != nil {
+		t.Fatal(err)
+	}
+	var allianceID uint32
+	if err := db.Get(&allianceID, `SELECT id FROM guild_alliances WHERE parent_id=$1`, ordinaryID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ApplyToAlliance(allianceID, returnID, memberID); !errors.Is(err, errGuildScopedMutationRejected) {
+		t.Fatalf("temporary guild alliance application: %v", err)
+	}
+	if err := repo.CreateApplication(returnID, leaderID, leaderID, GuildApplicationTypeApplied); !errors.Is(err, errGuildScopedMutationRejected) {
+		t.Fatalf("application to temporary guild: %v", err)
+	}
+	if err := repo.AcceptInvite(returnID, leaderID); !errors.Is(err, errGuildScopedMutationRejected) {
+		t.Fatalf("accepting an old invitation to a temporary guild: %v", err)
+	}
+	if hasInvite, err := repo.HasInvite(returnID, leaderID); err != nil || !hasInvite {
+		t.Fatalf("rejected acceptance changed the old invitation: %v, %v", hasInvite, err)
+	}
+	festa := NewFestaRepository(db)
+	if err := festa.RegisterGuild(returnID, "blue"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("temporary guild registered for Festa: %v", err)
+	}
+	if err := festa.SubmitSouls(memberID, returnID, []uint16{10}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("temporary guild submitted souls: %v", err)
+	}
+	if err := repo.CreateAdventureForGuild(returnID, memberID, 1, 10, 20); !errors.Is(err, errGuildScopedMutationRejected) {
+		t.Fatalf("temporary guild started an ordinary adventure: %v", err)
+	}
+	tower := NewTowerRepository(db)
+	if err := tower.SubmitTenrouiraiProgress(returnID, memberID, TowerMissionStats{Floors: 1}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("temporary guild advanced Tower investigation: %v", err)
+	}
+
+	server := guildInfoServer()
+	server.guildRepo = repo
+	session := createMockSession(memberID, server)
+	handleMsgMhfOperateGuild(session, &mhfpacket.MsgMhfOperateGuild{
+		GuildID: returnID, Action: mhfpacket.OperateGuildChangePugi1, Data1: byteframe.NewByteFrameFromBytes([]byte{0, 0, 0, 1}),
+	})
+	if ack := readAck(t, session); ack.ErrorCode == 0 {
+		t.Fatal("temporary guild changed Poogie outfit")
+	}
+	var tournamentID uint32
+	if err := db.Get(&tournamentID, `INSERT INTO tournaments(name,start_time,entry_end,ranking_end,reward_end)
+		VALUES('Test tournament',1,2,3,4) RETURNING id`); err != nil {
+		t.Fatal(err)
+	}
+	tournament := NewTournamentRepository(db)
+	if err := tournament.SubmitResult(memberID, tournamentID, 1, 1, 1); !errors.Is(err, errGuildScopedMutationRejected) {
+		t.Fatalf("temporary guild entered a speed-hunt quest: %v", err)
+	}
+	if err := tournament.SubmitResult(leaderID, tournamentID, 1, 1, 1); err != nil {
+		t.Fatalf("ordinary guild member could not enter the speed hunt: %v", err)
+	}
+	if err := repo.CreateAdventureForGuild(ordinaryID, leaderID, 1, time.Now().Unix(), time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatalf("ordinary guild adventure failed: %v", err)
 	}
 }

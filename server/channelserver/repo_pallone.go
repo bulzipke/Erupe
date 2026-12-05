@@ -241,7 +241,9 @@ func (r *PalloneRepository) SettlePalloneResult(receipt PalloneRunReceipt, v Pal
 			return PalloneSettlement{}, err
 		}
 		var memberGuild uint32
-		err = tx.Get(&memberGuild, `SELECT guild_id FROM guild_characters WHERE character_id=$1 AND guild_id=$2 FOR SHARE`, receipt.CharID, v.GuildID)
+		err = tx.Get(&memberGuild, `SELECT CASE WHEN g.return_type=0 THEN g.id ELSE 0 END
+			FROM guild_characters gc JOIN guilds g ON g.id=gc.guild_id
+			WHERE gc.character_id=$1 AND gc.guild_id=$2 FOR SHARE OF gc`, receipt.CharID, v.GuildID)
 		if errors.Is(err, sql.ErrNoRows) {
 			accepted, matchErr := palloneDurableReportTx(tx, receipt, v)
 			if matchErr != nil {
@@ -252,7 +254,7 @@ func (r *PalloneRepository) SettlePalloneResult(receipt PalloneRunReceipt, v Pal
 			}
 			// Membership was validated when the durable score report arrived.
 			// A later transfer cannot rewrite its historical attribution.
-			err = tx.Get(&memberGuild, `SELECT id FROM guilds WHERE id=$1 FOR SHARE`, v.GuildID)
+			err = tx.Get(&memberGuild, `SELECT CASE WHEN return_type=0 THEN id ELSE 0 END FROM guilds WHERE id=$1 FOR SHARE`, v.GuildID)
 			if errors.Is(err, sql.ErrNoRows) {
 				err = nil
 				memberGuild = 0
@@ -261,13 +263,13 @@ func (r *PalloneRepository) SettlePalloneResult(receipt PalloneRunReceipt, v Pal
 		if err != nil {
 			return PalloneSettlement{}, err
 		}
-		if err = tx.Get(&credited, `SELECT COALESCE(SUM(total_score::bigint),0) FROM pallone_results WHERE event_id=$1 AND guild_id=$2`, e.ID, memberGuild); err != nil {
-			return PalloneSettlement{}, err
-		}
-		if credited+total > math.MaxInt32 {
-			return PalloneSettlement{}, ErrPalloneScoreLimit
-		}
 		if memberGuild != 0 {
+			if err = tx.Get(&credited, `SELECT COALESCE(SUM(total_score::bigint),0) FROM pallone_results WHERE event_id=$1 AND guild_id=$2`, e.ID, memberGuild); err != nil {
+				return PalloneSettlement{}, err
+			}
+			if credited+total > math.MaxInt32 {
+				return PalloneSettlement{}, ErrPalloneScoreLimit
+			}
 			guildID = memberGuild
 		}
 	}
@@ -332,7 +334,8 @@ func (r *PalloneRepository) GetPallonePersonalRanking(eventID int32, key *int32,
 	var rows []mhfpallone.PersonalRanking
 	err := r.db.Select(&rows, `SELECT (CASE WHEN $2::integer IS NULL THEN SUM(p.total_score) ELSE MAX(p.base_score) END)::integer AS score,c.name
 		FROM pallone_results p JOIN characters c ON c.id=p.character_id
-		WHERE p.event_id=$1 AND NOT c.deleted AND ($2::integer IS NULL OR p.route_key=$2) AND ($3::bigint=0 OR p.guild_id=$3)
+		WHERE p.event_id=$1 AND NOT c.deleted AND ($2::integer IS NULL OR p.route_key=$2)
+		  AND ($3::bigint=0 OR (p.guild_id=$3 AND EXISTS (SELECT 1 FROM guilds WHERE id=p.guild_id AND return_type=0)))
 		GROUP BY c.id,c.name ORDER BY score DESC,c.id ASC LIMIT $4`, eventID, key, guildID, limit)
 	return rows, err
 }
@@ -340,7 +343,7 @@ func (r *PalloneRepository) GetPallonePersonalRanking(eventID int32, key *int32,
 func (r *PalloneRepository) GetPalloneGuildRanking(eventID int32, key *int32) ([]mhfpallone.GuildRanking, error) {
 	var rows []mhfpallone.GuildRanking
 	err := r.db.Select(&rows, `SELECT SUM(p.total_score)::integer AS score,g.id AS guild_id,g.name
-		FROM pallone_results p JOIN guilds g ON g.id=p.guild_id
+		FROM pallone_results p JOIN guilds g ON g.id=p.guild_id AND g.return_type=0
 		WHERE p.event_id=$1 AND ($2::integer IS NULL OR p.route_key=$2)
 		GROUP BY g.id,g.name ORDER BY score DESC,g.id ASC LIMIT 100`, eventID, key)
 	return rows, err
@@ -362,9 +365,9 @@ func (r *PalloneRepository) GetPalloneRanks(eventID int32, charID, guildID uint3
 	} else {
 		query = `WITH points AS (
 			SELECT p.route_key,p.guild_id AS subject,SUM(p.total_score)::bigint AS score FROM pallone_results p
-			JOIN guilds g ON g.id=p.guild_id WHERE p.event_id=$1 GROUP BY p.route_key,p.guild_id
+			JOIN guilds g ON g.id=p.guild_id AND g.return_type=0 WHERE p.event_id=$1 GROUP BY p.route_key,p.guild_id
 			UNION ALL SELECT 0,p.guild_id,SUM(p.total_score)::bigint FROM pallone_results p
-			JOIN guilds g ON g.id=p.guild_id WHERE p.event_id=$1 GROUP BY p.guild_id
+			JOIN guilds g ON g.id=p.guild_id AND g.return_type=0 WHERE p.event_id=$1 GROUP BY p.guild_id
 		), ranked AS (SELECT route_key,subject,score,RANK() OVER(PARTITION BY route_key ORDER BY score DESC) AS rank FROM points)
 		SELECT route_key,rank,score FROM ranked WHERE subject=$2 ORDER BY route_key`
 		subject = guildID

@@ -110,11 +110,14 @@ func (r *TournamentRepository) GetEntry(charID, tournamentID uint32) (*Tournamen
 
 // SubmitResult records a completed tournament run for a character.
 func (r *TournamentRepository) SubmitResult(charID, tournamentID, eventID, questSlot, stageHandle uint32) error {
-	_, err := r.db.Exec(
+	err := requireGuildScopedMutation(r.db.Exec(
 		`INSERT INTO tournament_results (char_id, tournament_id, event_id, quest_slot, stage_handle)
-		 VALUES ($1, $2, $3, $4, $5)`,
+		 SELECT $1::integer, $2, $3, $4, $5 WHERE NOT EXISTS (
+			SELECT 1 FROM guild_characters gc JOIN guilds g ON g.id=gc.guild_id
+			WHERE gc.character_id=$1 AND g.return_type<>0
+		 )`,
 		charID, tournamentID, eventID, questSlot, stageHandle,
-	)
+	))
 	if err != nil {
 		return fmt.Errorf("insert tournament result: %w", err)
 	}

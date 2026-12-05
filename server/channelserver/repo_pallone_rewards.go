@@ -133,8 +133,14 @@ func (r *PalloneRepository) finalizePalloneEventAttempt(eventID int32, now time.
 	if _, err = tx.Exec(`WITH points AS (
 		SELECT 1::smallint kind,0 route_key,character_id::bigint subject_id,SUM(total_score)::integer score FROM pallone_results WHERE event_id=$1 GROUP BY character_id
 		UNION ALL SELECT 2,route_key,character_id,MAX(base_score) FROM pallone_results WHERE event_id=$1 GROUP BY route_key,character_id
-		UNION ALL SELECT 3,0,guild_id,SUM(total_score)::integer FROM pallone_results WHERE event_id=$1 AND guild_id IS NOT NULL GROUP BY guild_id
-		UNION ALL SELECT 4,route_key,guild_id,SUM(total_score)::integer FROM pallone_results WHERE event_id=$1 AND guild_id IS NOT NULL GROUP BY route_key,guild_id
+		UNION ALL SELECT 3,0,p.guild_id,SUM(p.total_score)::integer FROM pallone_results p
+			WHERE p.event_id=$1 AND p.guild_id IS NOT NULL
+			  AND NOT EXISTS(SELECT 1 FROM guilds g WHERE g.id=p.guild_id AND g.return_type<>0)
+			GROUP BY p.guild_id
+		UNION ALL SELECT 4,p.route_key,p.guild_id,SUM(p.total_score)::integer FROM pallone_results p
+			WHERE p.event_id=$1 AND p.guild_id IS NOT NULL
+			  AND NOT EXISTS(SELECT 1 FROM guilds g WHERE g.id=p.guild_id AND g.return_type<>0)
+			GROUP BY p.route_key,p.guild_id
 	) INSERT INTO pallone_final_ranks(event_id,kind,route_key,subject_id,score,rank)
 	SELECT $1,kind,route_key,subject_id,score,RANK() OVER(PARTITION BY kind,route_key ORDER BY score DESC) FROM points`, eventID); err != nil {
 		return false, false, err
@@ -142,6 +148,7 @@ func (r *PalloneRepository) finalizePalloneEventAttempt(eventID int32, now time.
 	if _, err = tx.Exec(`INSERT INTO pallone_final_guild_members(event_id,character_id,guild_id,contribution,guild_points)
 		SELECT $1,m.character_id,m.guild_id,COALESCE(SUM(c.points),0)::integer,
 		(SELECT COALESCE(SUM(points),0) FROM pallone_guild_contributions WHERE event_id=$1 AND guild_id=m.guild_id) FROM guild_characters m
+		JOIN guilds g ON g.id=m.guild_id AND g.return_type=0
 		LEFT JOIN pallone_guild_contributions c ON c.event_id=$1 AND c.guild_id=m.guild_id AND c.character_id=m.character_id
 		WHERE EXISTS(SELECT 1 FROM pallone_results p WHERE p.event_id=$1 AND p.guild_id=m.guild_id)
 		GROUP BY m.character_id,m.guild_id`, eventID); err != nil {

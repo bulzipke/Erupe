@@ -56,7 +56,7 @@ func handleMsgMhfArrangeGuildMember(s *Session, p mhfpacket.MHFPacket) {
 		return
 	}
 
-	if guild.LeaderCharID != s.charID {
+	if guild.ReturnType != 0 || guild.LeaderCharID != s.charID {
 		s.logger.Error("non leader attempting to rearrange guild members!",
 			zap.Uint32("charID", s.charID),
 			zap.Uint32("guildID", guild.ID),
@@ -92,7 +92,7 @@ func handleMsgMhfEnumerateGuildMember(s *Session, p mhfpacket.MHFPacket) {
 		guild, err = s.server.guildRepo.GetByCharID(s.charID)
 	}
 
-	if guild != nil {
+	if guild != nil && guild.ReturnType == 0 {
 		isApplicant, appErr := s.server.guildRepo.HasApplication(guild.ID, s.charID)
 		if appErr != nil {
 			s.logger.Warn("Failed to check guild application status", zap.Error(appErr))
@@ -115,6 +115,12 @@ func handleMsgMhfEnumerateGuildMember(s *Session, p mhfpacket.MHFPacket) {
 		doAckBufSucceed(s, pkt.AckHandle, make([]byte, 2))
 		return
 	}
+	if guild.ReturnType != 0 {
+		if _, reason, err := resolveGuildMemberAccess(s, guild.ID); err != nil || reason != "" {
+			doAckBufSucceed(s, pkt.AckHandle, make([]byte, 2))
+			return
+		}
+	}
 
 	// Lazy daily RP rollover: move rp_today → rp_yesterday at noon
 	midday := TimeMidnight().Add(12 * time.Hour)
@@ -135,11 +141,14 @@ func handleMsgMhfEnumerateGuildMember(s *Session, p mhfpacket.MHFPacket) {
 		return
 	}
 
-	alliance, err := s.server.guildRepo.GetAllianceByID(guild.AllianceID)
-	if err != nil {
-		s.logger.Error("Failed to get alliance data", zap.Error(err))
-		doAckBufFail(s, pkt.AckHandle, make([]byte, 4))
-		return
+	var alliance *GuildAlliance
+	if guild.ReturnType == 0 && guild.AllianceID != 0 {
+		alliance, err = s.server.guildRepo.GetAllianceByID(guild.AllianceID)
+		if err != nil {
+			s.logger.Error("Failed to get alliance data", zap.Error(err))
+			doAckBufFail(s, pkt.AckHandle, make([]byte, 4))
+			return
+		}
 	}
 
 	bf := byteframe.NewByteFrame()
@@ -237,6 +246,12 @@ func handleMsgMhfGetGuildManageRight(s *Session, p mhfpacket.MHFPacket) {
 		}
 	}
 
+	if guild.ReturnType != 0 {
+		if _, reason, err := resolveGuildMemberAccess(s, guild.ID); err != nil || reason != "" {
+			doAckBufSucceed(s, pkt.AckHandle, make([]byte, 4))
+			return
+		}
+	}
 	bf := byteframe.NewByteFrame()
 	bf.WriteUint32(uint32(guild.MemberCount))
 	members, err := s.server.guildRepo.GetMembers(guild.ID, false)
@@ -247,7 +262,7 @@ func handleMsgMhfGetGuildManageRight(s *Session, p mhfpacket.MHFPacket) {
 	}
 	for _, member := range members {
 		bf.WriteUint32(member.CharID)
-		bf.WriteBool(member.Recruiter)
+		bf.WriteBool(guild.ReturnType == 0 && member.Recruiter)
 		bf.WriteBytes(make([]byte, 3))
 	}
 	doAckBufSucceed(s, pkt.AckHandle, bf.Data())
@@ -274,9 +289,15 @@ func handleMsgMhfGetGuildTargetMemberNum(s *Session, p mhfpacket.MHFPacket) {
 		guild, err = s.server.guildRepo.GetByID(pkt.GuildID)
 	}
 
-	if err != nil || guild == nil {
+	if err != nil || guild == nil || guild.MemberCount == 0 {
 		doAckBufSucceed(s, pkt.AckHandle, []byte{0x00, 0x00, 0x00, 0x02})
 		return
+	}
+	if guild.ReturnType != 0 {
+		if _, reason, err := resolveGuildMemberAccess(s, guild.ID); err != nil || reason != "" {
+			doAckBufSucceed(s, pkt.AckHandle, []byte{0x00, 0x00, 0x00, 0x02})
+			return
+		}
 	}
 
 	bf := byteframe.NewByteFrame()
@@ -385,6 +406,8 @@ func handleMsgMhfUpdateGuildIcon(s *Session, p mhfpacket.MHFPacket) {
 		reason = "guild_applicant_not_member"
 	case characterInfo.GuildID != pkt.GuildID:
 		reason = "requested_guild_not_owned"
+	case guild.ReturnType != 0:
+		reason = "temporary_guild"
 	case !characterInfo.IsSubLeader() && !characterInfo.IsLeader:
 		reason = "insufficient_role"
 	}
@@ -509,7 +532,7 @@ func handleMsgMhfSetGuildManageRight(s *Session, p mhfpacket.MHFPacket) {
 		doAckBufFail(s, pkt.AckHandle, make([]byte, 4))
 		return
 	}
-	if actor == nil || actor.CharID != s.charID || actor.IsApplicant {
+	if actor == nil || actor.CharID != s.charID || actor.IsApplicant || actor.ReturnType != 0 {
 		s.logger.Warn("non-member attempted to update guild manage right",
 			zap.Uint32("charID", s.charID),
 			zap.Uint32("targetCharID", pkt.CharID),

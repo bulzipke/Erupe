@@ -33,6 +33,12 @@ func handleMsgMhfInfoGuild(s *Session, p mhfpacket.MHFPacket) {
 	}
 
 	if err == nil && guild != nil {
+		characterGuildData, err := s.server.guildRepo.GetCharacterMembership(s.charID)
+		ownGuild := characterGuildData != nil && !characterGuildData.IsApplicant && characterGuildData.GuildID == guild.ID
+		if err != nil || (guild.ReturnType != 0 && !ownGuild) {
+			doAckBufSucceed(s, pkt.AckHandle, make([]byte, 5))
+			return
+		}
 		s.prevGuildID = guild.ID
 
 		// These fields use raw uint8 byte lengths, without a NUL terminator.
@@ -42,27 +48,18 @@ func handleMsgMhfInfoGuild(s *Session, p mhfpacket.MHFPacket) {
 		guildComment := stringsupport.TruncateCP949(stringsupport.UTF8ToSJIS(guild.Comment), 255)
 		guildLeaderName := stringsupport.TruncateCP949(stringsupport.UTF8ToSJIS(guild.LeaderName), 255)
 
-		characterGuildData, err := s.server.guildRepo.GetCharacterMembership(s.charID)
 		characterJoinedAt := guildNotJoinedSentinel
 
 		if characterGuildData != nil && characterGuildData.JoinedAt != nil {
 			characterJoinedAt = uint32(characterGuildData.JoinedAt.Unix())
 		}
 
-		if err != nil {
-			resp := byteframe.NewByteFrame()
-			resp.WriteUint32(0) // Count
-			resp.WriteUint8(0)  // Unk, read if count == 0.
-
-			doAckBufSucceed(s, pkt.AckHandle, resp.Data())
-			return
-		}
-
 		bf := byteframe.NewByteFrame()
+		mode := s.server.erupeConfig.RealClientMode
 
 		bf.WriteUint32(guild.ID)
 		bf.WriteUint32(guild.LeaderCharID)
-		bf.WriteUint16(guild.Rank(s.server.erupeConfig.RealClientMode))
+		bf.WriteUint16(guild.Rank(mode))
 		bf.WriteUint16(guild.MemberCount)
 
 		bf.WriteUint8(guild.MainMotto)
@@ -77,7 +74,7 @@ func handleMsgMhfInfoGuild(s *Session, p mhfpacket.MHFPacket) {
 		bf.WriteUint8(0)
 
 		flags := uint8(0)
-		if !guild.Recruiting {
+		if !guild.Recruiting || guild.ReturnType != 0 {
 			flags |= 0x01
 		}
 		//if guild.Suspended {
@@ -87,7 +84,7 @@ func handleMsgMhfInfoGuild(s *Session, p mhfpacket.MHFPacket) {
 
 		if characterGuildData == nil || characterGuildData.IsApplicant {
 			bf.WriteUint16(0)
-		} else if guild.LeaderCharID == s.charID {
+		} else if guild.ReturnType == 0 && guild.LeaderCharID == s.charID {
 			bf.WriteUint16(1)
 		} else {
 			bf.WriteUint16(2)
@@ -101,8 +98,12 @@ func handleMsgMhfInfoGuild(s *Session, p mhfpacket.MHFPacket) {
 		bf.WriteUint8(uint8(len(guildLeaderName)))
 		bf.WriteBytes(guildName)
 		bf.WriteBytes(guildComment)
-		bf.WriteInt8(int8(FestivalColorCodes[guild.FestivalColor]))
-		bf.WriteUint32(guild.RankRP)
+		festivalColor := guild.FestivalColor
+		if guild.ReturnType != 0 {
+			festivalColor = FestivalColorNone
+		}
+		bf.WriteInt8(int8(FestivalColorCodes[festivalColor]))
+		bf.WriteUint32(guild.rankPoints(mode))
 		bf.WriteBytes(guildLeaderName)
 		bf.WriteUint32(0) // Unk
 		// Type 1 targets the removed rookie camp and crashes modern clients.
@@ -116,27 +117,18 @@ func handleMsgMhfInfoGuild(s *Session, p mhfpacket.MHFPacket) {
 		bf.WriteUint8(2)
 		bf.WriteUint8(2)
 		bf.WriteUint32(guild.EventRP) // Skipped if last byte is <2?
-		ps.Uint8(bf, guild.PugiName1, true)
-		ps.Uint8(bf, guild.PugiName2, true)
-		ps.Uint8(bf, guild.PugiName3, true)
-		bf.WriteUint8(guild.PugiOutfit1)
-		bf.WriteUint8(guild.PugiOutfit2)
-		bf.WriteUint8(guild.PugiOutfit3)
-		if s.server.erupeConfig.RealClientMode >= cfg.Z1 {
-			bf.WriteUint8(guild.DivaPugiOutfit1)
-			bf.WriteUint8(guild.DivaPugiOutfit2)
-			bf.WriteUint8(guild.DivaPugiOutfit3)
-		}
-		bf.WriteUint32(guild.PugiOutfits)
+		writeGuildPugiInfo(bf, guild, mode)
 
-		limit := s.server.erupeConfig.GameplayOptions.ClanMemberLimits[0][1]
-		for _, j := range s.server.erupeConfig.GameplayOptions.ClanMemberLimits {
-			if guild.Rank(s.server.erupeConfig.RealClientMode) >= uint16(j[0]) {
-				limit = j[1]
+		limit := uint8(returnGuildMemberLimit)
+		if guild.ReturnType == 0 {
+			limits := s.server.erupeConfig.GameplayOptions.ClanMemberLimits
+			limit = limits[0][1]
+			for _, j := range limits {
+				if guild.Rank(mode) >= uint16(j[0]) {
+					limit = j[1]
+				}
 			}
-		}
-		if limit > 100 {
-			limit = 100
+			limit = min(100, limit)
 		}
 		bf.WriteUint8(limit)
 
@@ -145,11 +137,13 @@ func handleMsgMhfInfoGuild(s *Session, p mhfpacket.MHFPacket) {
 		bf.WriteUint16(guild.RoomRP)
 		bf.WriteUint16(0) // Ignored
 
-		ownGuild := characterGuildData != nil && !characterGuildData.IsApplicant && characterGuildData.GuildID == guild.ID
-		allianceID := guild.AllianceID
+		var allianceID uint32
+		if guild.ReturnType == 0 {
+			allianceID = guild.AllianceID
+		}
 		// The client shows a pending request when an alliance is present but
 		// the player's guild is absent from its membership list.
-		if ownGuild && allianceID == 0 {
+		if guild.ReturnType == 0 && ownGuild && allianceID == 0 {
 			allianceID, err = s.server.guildRepo.GetPendingAllianceID(guild.ID)
 			if err != nil {
 				s.logger.Error("Failed to get pending alliance", zap.Error(err), zap.Uint32("guildID", guild.ID))
@@ -210,7 +204,10 @@ func handleMsgMhfInfoGuild(s *Session, p mhfpacket.MHFPacket) {
 			bf.WriteUint32(0) // No alliance
 		}
 
-		applicants, err := s.server.guildRepo.GetMembers(guild.ID, true)
+		var applicants []*GuildMember
+		if guild.ReturnType == 0 {
+			applicants, err = s.server.guildRepo.GetMembers(guild.ID, true)
+		}
 		if err != nil || (characterGuildData != nil && !characterGuildData.CanRecruit()) {
 			bf.WriteUint16(0)
 		} else {
@@ -292,6 +289,25 @@ func handleMsgMhfInfoGuild(s *Session, p mhfpacket.MHFPacket) {
 	} else {
 		doAckBufSucceed(s, pkt.AckHandle, make([]byte, 5))
 	}
+}
+
+func writeGuildPugiInfo(bf *byteframe.ByteFrame, guild *Guild, mode cfg.Mode) {
+	if guild.ReturnType != 0 {
+		// Keep the empty string and outfit fields in their original wire positions.
+		guild = &Guild{}
+	}
+	ps.Uint8(bf, guild.PugiName1, true)
+	ps.Uint8(bf, guild.PugiName2, true)
+	ps.Uint8(bf, guild.PugiName3, true)
+	bf.WriteUint8(guild.PugiOutfit1)
+	bf.WriteUint8(guild.PugiOutfit2)
+	bf.WriteUint8(guild.PugiOutfit3)
+	if mode >= cfg.Z1 {
+		bf.WriteUint8(guild.DivaPugiOutfit1)
+		bf.WriteUint8(guild.DivaPugiOutfit2)
+		bf.WriteUint8(guild.DivaPugiOutfit3)
+	}
+	bf.WriteUint32(guild.PugiOutfits)
 }
 
 func divaGuildSpecialHall(s *Session, guildID uint32, member *GuildMember) bool {

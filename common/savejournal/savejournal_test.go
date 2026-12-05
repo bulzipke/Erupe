@@ -2,6 +2,7 @@ package savejournal
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -309,3 +310,29 @@ func TestStackTotalsStayInsideShortBlobs(t *testing.T) {
 		t.Fatalf("a region outside the blob reported %+v", got)
 	}
 }
+
+func TestWriteEnvRecordsAreSeparateLines(t *testing.T) {
+	out := &closeBuffer{}
+	j := NewWriter(out)
+	if err := j.WriteEnv(&EnvRecord{Time: "2026-12-06T00:00:00.000Z", CharID: 42,
+		Env: Env{Tools: "ce:p", Looks: 10, Span: 600}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.WriteEnv(&EnvRecord{CharID: 42, Env: Env{Tools: "-", Looks: 1, First: true}}); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"v":3,"t":"2026-12-06T00:00:00.000Z","char":42,"kind":"env","env":{"tools":"ce:p","looks":10,"span_s":600}}` + "\n" +
+		`{"v":3,"t":"","char":42,"kind":"env","env":{"tools":"-","looks":1,"first":true}}` + "\n"
+	if out.String() != want {
+		t.Fatalf("journal =\n%s\nwant\n%s", out.String(), want)
+	}
+	var nilJournal *Journal
+	if err := nilJournal.WriteEnv(&EnvRecord{CharID: 1}); err != nil {
+		t.Fatalf("disabled journal: %v", err)
+	}
+}
+
+// closeBuffer is an in-memory journal destination.
+type closeBuffer struct{ bytes.Buffer }
+
+func (*closeBuffer) Close() error { return nil }

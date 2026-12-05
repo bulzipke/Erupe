@@ -1,70 +1,94 @@
 package channelserver
 
 import (
+	"bytes"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"erupe-ce/common/clientintegrity"
 	"erupe-ce/common/savejournal"
-	cfg "erupe-ce/config"
 	"erupe-ce/network/mhfpacket"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
-func TestClientEnvironmentReportsReachTheSaveJournal(t *testing.T) {
-	session, _, out, stored := journalTestSession(t, 1000)
+func TestClientEnvironmentSinkWritesJournalLinesAndLogs(t *testing.T) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	out := &journalBuffer{}
+	sink := ClientEnvironmentSink(zap.New(core), savejournal.NewWriter(out))
 
-	// A proof without a look says nothing; it must not count as a clean report.
-	session.noteClientEnvironment(42, clientintegrity.Env{Looks: 0})
-	// First report of the session: recorded although clean.
-	session.noteClientEnvironment(42, clientintegrity.Env{Looks: 1})
-	// The same state again is not repeated.
-	session.noteClientEnvironment(42, clientintegrity.Env{Looks: 10, Span: 600 * time.Second})
-	// A tool appears, stays, and a debugger joins it.
-	session.noteClientEnvironment(42, clientintegrity.Env{Tools: 3, Looks: 10, Span: 600 * time.Second})
-	session.noteClientEnvironment(42, clientintegrity.Env{Tools: 3, Looks: 10, Span: 600 * time.Second})
-	session.noteClientEnvironment(42, clientintegrity.Env{Tools: 3, Debugger: true, Looks: 4, Span: 240 * time.Second})
+	sink(clientintegrity.EnvReport{TokenID: 9, CharacterID: 42, Env: clientintegrity.Env{Looks: 1}, First: true})
+	sink(clientintegrity.EnvReport{TokenID: 9, CharacterID: 42,
+		Env: clientintegrity.Env{Tools: 5, Debugger: true, Looks: 10, Span: 600 * time.Second}})
 
-	handleMsgMhfSavedata(session, &mhfpacket.MsgMhfSavedata{AckHandle: 1, RawDataPayload: stored})
-	records := out.records(t)
-	if len(records) != 1 || records[0].Activity == nil {
-		t.Fatalf("records = %+v", records)
+	lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("journal lines = %q", out.String())
 	}
-	events := records[0].Activity.Events
-	want := []savejournal.Event{
-		{Kind: "env", Tools: "-"},
-		{Kind: "env", Tools: "ce:p,ce:w", Span: 600},
-		{Kind: "env", Tools: "ce:p,ce:w", Debugger: true, Span: 240},
+	var first, second savejournal.EnvRecord
+	if err := json.Unmarshal(lines[0], &first); err != nil {
+		t.Fatal(err)
 	}
-	if len(events) != len(want) {
-		t.Fatalf("events = %+v", events)
+	if err := json.Unmarshal(lines[1], &second); err != nil {
+		t.Fatal(err)
 	}
-	for i, e := range events {
-		if e.Kind != want[i].Kind || e.Tools != want[i].Tools || e.Debugger != want[i].Debugger || e.Span != want[i].Span {
-			t.Fatalf("event %d = %+v, want %+v", i, e, want[i])
-		}
+	if first.V != savejournal.RecordVersion || first.Kind != "env" || first.CharID != 42 || first.Time == "" ||
+		first.Env != (savejournal.Env{Tools: "-", Looks: 1, First: true}) {
+		t.Fatalf("first line = %+v", first)
 	}
-
-	// The tool closing is a change too, and lands in the next record.
-	session.noteClientEnvironment(42, clientintegrity.Env{Looks: 10, Span: 600 * time.Second})
-	handleMsgMhfSavedata(session, &mhfpacket.MsgMhfSavedata{AckHandle: 2, RawDataPayload: stored})
-	records = out.records(t)
-	if len(records) != 2 || len(records[1].Activity.Events) != 1 || records[1].Activity.Events[0].Tools != "-" ||
-		records[1].Activity.Events[0].Span != 600 {
-		t.Fatalf("second record = %+v", records[len(records)-1].Activity)
+	if second.Env != (savejournal.Env{Tools: "ce:p,ce:m", Debugger: true, Looks: 10, Span: 600}) {
+		t.Fatalf("second line = %+v", second)
+	}
+	// A clean first report is not a warning; a tool or a debugger is.
+	entries := logs.AllUntimed()
+	if len(entries) != 2 || entries[0].Level != zapcore.InfoLevel || entries[0].Message != "Client environment report" ||
+		entries[1].Level != zapcore.WarnLevel || entries[1].Message != "Client reported a memory tool or debugger" {
+		t.Fatalf("log entries = %+v", entries)
 	}
 }
 
-func TestClientEnvironmentReportWithoutJournalStillTracksState(t *testing.T) {
-	server := createMockServer()
-	server.erupeConfig.RealClientMode = cfg.ZZ
-	session := createMockSession(42, server)
-
-	session.noteClientEnvironment(42, clientintegrity.Env{Tools: 1, Looks: 1})
-	if got := session.clientEnv.Load(); got != clientEnvSeen|1 {
-		t.Fatalf("state = %#x", got)
+func TestClientEnvironmentSinkWithoutJournal(t *testing.T) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	ClientEnvironmentSink(zap.New(core), nil)(clientintegrity.EnvReport{CharacterID: 42, Env: clientintegrity.Env{Tools: 1, Looks: 1}, First: true})
+	if logs.Len() != 1 {
+		t.Fatalf("log entries = %d", logs.Len())
 	}
-	session.noteClientEnvironment(42, clientintegrity.Env{Debugger: true, Looks: 2})
-	if got := session.clientEnv.Load(); got != clientEnvSeen|clientEnvDebugger {
-		t.Fatalf("state = %#x", got)
+}
+
+func TestSaveRecordsNoLongerCarryEnvironmentEvents(t *testing.T) {
+	session, _, out, stored := journalTestSession(t, 1000)
+	handleMsgMhfSavedata(session, &mhfpacket.MsgMhfSavedata{AckHandle: 1, RawDataPayload: stored})
+	records := out.records(t)
+	if len(records) != 1 || records[0].V != savejournal.RecordVersion {
+		t.Fatalf("records = %+v", records)
+	}
+	for _, e := range records[0].Activity.Events {
+		if e.Kind == "env" {
+			t.Fatalf("a save record carried an environment event: %+v", e)
+		}
+	}
+}
+
+func TestIntegrityEndIsLoggedByReason(t *testing.T) {
+	for _, c := range []struct {
+		reason error
+		level  zapcore.Level
+		msg    string
+	}{
+		{clientintegrity.ErrBadProof, zapcore.WarnLevel, "Disconnecting channel: client integrity check failed"},
+		{clientintegrity.ErrShutdown, zapcore.InfoLevel, "Disconnecting channel: client integrity connection ended"},
+		{nil, zapcore.InfoLevel, "Disconnecting channel: client integrity connection ended"},
+	} {
+		core, logs := observer.New(zapcore.InfoLevel)
+		s := &Session{logger: zap.New(core)}
+		s.logIntegrityEnd(42, c.reason)
+		entries := logs.AllUntimed()
+		if len(entries) != 1 || entries[0].Level != c.level || entries[0].Message != c.msg ||
+			entries[0].ContextMap()["reason"] != clientintegrity.ReasonOf(c.reason) {
+			t.Fatalf("reason %v logged as %+v", c.reason, entries)
+		}
 	}
 }

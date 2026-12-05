@@ -49,6 +49,8 @@ type CharacterSaveData struct {
 	Pointers        map[SavePointer]int
 	starterEpoch    *QuestLicenseStarterEpochBaseline
 	palloneRPEvents []int32
+	questClear      *questClearReceipt
+	loadedHash      *[]byte // ZZ compare-and-swap, including a legacy NULL hash
 
 	Gender        bool
 	RP            uint16

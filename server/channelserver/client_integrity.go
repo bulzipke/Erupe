@@ -14,29 +14,33 @@ func (s *Session) attachClientIntegrity(tid, cid uint32, token string) bool {
 	if !s.server.erupeConfig.ClientIntegrity.Enabled {
 		return true
 	}
-	disconnect := func() {
-		s.logger.Warn("Disconnecting channel: client integrity failed", zap.Uint32("charID", cid))
+	closeChannel := func() {
 		s.markClosed()
 		s.closeConnection()
 	}
 	m := s.server.integrity
 	if m == nil || s.server.erupeConfig.DebugOptions.DisableTokenCheck {
-		disconnect()
+		s.logger.Warn("Disconnecting channel: client integrity is not available", zap.Uint32("charID", cid))
+		closeChannel()
 		return false
 	}
 	s.integrityMu.Lock()
 	already := s.integrityRelease != nil
 	s.integrityMu.Unlock()
 	if already {
-		disconnect()
+		s.logger.Warn("Disconnecting channel: second integrity binding on one connection", zap.Uint32("charID", cid))
+		closeChannel()
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), m.Timeout())
 	defer cancel()
-	release, err := m.AttachWithEnv(ctx, clientintegrity.SessionKey(tid, cid, token), disconnect,
-		func(e clientintegrity.Env) { s.noteClientEnvironment(cid, e) })
+	release, err := m.Attach(ctx, clientintegrity.SessionKey(tid, cid, token), func(reason error) {
+		s.logIntegrityEnd(cid, reason)
+		closeChannel()
+	})
 	if err != nil {
-		disconnect()
+		s.logger.Warn("Disconnecting channel: no fresh client integrity proof", zap.Uint32("charID", cid), zap.Error(err))
+		closeChannel()
 		return false
 	}
 	s.integrityMu.Lock()
@@ -50,36 +54,44 @@ func (s *Session) attachClientIntegrity(tid, cid uint32, token string) bool {
 	return true
 }
 
-const (
-	clientEnvSeen     = 1 << 31
-	clientEnvDebugger = 1 << 8
-)
+// logIntegrityEnd says why the integrity connection behind this channel ended.
+// A failed check is a warning; the game simply going away (exit, crash,
+// network drop) is not.
+func (s *Session) logIntegrityEnd(cid uint32, reason error) {
+	kind := clientintegrity.ReasonOf(reason)
+	fields := []zap.Field{zap.Uint32("charID", cid), zap.String("reason", kind), zap.Error(reason)}
+	switch kind {
+	case clientintegrity.ReasonRejected, clientintegrity.ReasonTimeout:
+		s.logger.Warn("Disconnecting channel: client integrity check failed", fields...)
+	default:
+		s.logger.Info("Disconnecting channel: client integrity connection ended", fields...)
+	}
+}
 
-// noteClientEnvironment records what the client reported about its own PC
-// with an integrity proof: known memory editors and a debugger. The first
-// report of a session is recorded even when clean, so a clean session differs
-// from one whose client never reported; after that only changes are. Each
-// goes to the server log and into the next save journal record.
+// ClientEnvironmentSink records the environment reports the integrity manager
+// passes on (the first of each game run, then changes): a server log line,
+// a warning when a known memory editor or a debugger was seen, and an "env"
+// line in the save journal, which is kept far longer than the server log.
 //
 // This is evidence for later review. Nothing is blocked or disconnected here.
-func (s *Session) noteClientEnvironment(cid uint32, e clientintegrity.Env) {
-	if e.Looks == 0 {
-		return // the client did not look, so it saw nothing either way
+func ClientEnvironmentSink(logger *zap.Logger, journal *savejournal.Journal) func(clientintegrity.EnvReport) {
+	return func(r clientintegrity.EnvReport) {
+		fields := []zap.Field{zap.Uint32("charID", r.CharacterID), zap.String("tools", r.ToolsString()),
+			zap.Bool("debugger", r.Debugger), zap.Uint8("looks", r.Looks), zap.Duration("span", r.Span),
+			zap.Bool("first", r.First)}
+		if r.Tools != 0 || r.Debugger {
+			logger.Warn("Client reported a memory tool or debugger", fields...)
+		} else {
+			logger.Info("Client environment report", fields...)
+		}
+		rec := &savejournal.EnvRecord{
+			Time:   time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00"),
+			CharID: r.CharacterID,
+			Env: savejournal.Env{Tools: r.ToolsString(), Debugger: r.Debugger, Looks: r.Looks,
+				Span: int64(r.Span / time.Second), First: r.First},
+		}
+		if err := journal.WriteEnv(rec); err != nil {
+			logger.Warn("Failed to write save journal record", zap.Error(err), zap.Uint32("charID", r.CharacterID))
+		}
 	}
-	state := uint32(clientEnvSeen) | uint32(e.Tools)
-	if e.Debugger {
-		state |= clientEnvDebugger
-	}
-	if s.clientEnv.Swap(state) == state {
-		return
-	}
-	fields := []zap.Field{zap.Uint32("charID", cid), zap.String("tools", e.ToolsString()),
-		zap.Bool("debugger", e.Debugger), zap.Uint8("looks", e.Looks), zap.Duration("span", e.Span)}
-	if e.Tools != 0 || e.Debugger {
-		s.logger.Warn("Client reported a memory tool or debugger", fields...)
-	} else {
-		s.logger.Info("Client environment report", fields...)
-	}
-	s.noteSaveActivity(savejournal.Event{Kind: "env", Tools: e.ToolsString(), Debugger: e.Debugger,
-		Span: int64(e.Span / time.Second)})
 }

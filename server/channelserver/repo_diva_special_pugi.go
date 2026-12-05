@@ -40,7 +40,7 @@ func (r *DivaRepository) changeDivaSpecialPugiAt(charID, guildID uint32, slot ui
 	// Match guild disband/mission order: guild before membership. The native
 	// clothing menu requires INFO_GUILD role 1 (106f7110), i.e. leader only.
 	var leader uint32
-	if err = tx.QueryRow(`SELECT leader_id FROM guilds WHERE id=$1 FOR UPDATE`, guildID).Scan(&leader); err != nil {
+	if err = tx.QueryRow(`SELECT leader_id FROM guilds WHERE id=$1 AND return_type=0 FOR UPDATE`, guildID).Scan(&leader); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return errDivaSpecialPugiUnavailable
 		}

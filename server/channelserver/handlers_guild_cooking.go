@@ -26,6 +26,13 @@ func handleMsgMhfLoadGuildCooking(s *Session, p mhfpacket.MHFPacket) {
 		doAckBufSucceed(s, pkt.AckHandle, make([]byte, 2))
 		return
 	}
+	if guild.ReturnType != 0 {
+		member, err := s.server.guildRepo.GetCharacterMembership(s.charID)
+		if err != nil || !divaGuildSpecialHall(s, guild.ID, member) {
+			doAckBufSucceed(s, pkt.AckHandle, make([]byte, 2))
+			return
+		}
+	}
 	allMeals, err := s.server.guildRepo.ListMeals(guild.ID)
 	if err != nil {
 		s.logger.Error("Failed to get guild meals from db", zap.Error(err))
@@ -52,7 +59,8 @@ func handleMsgMhfLoadGuildCooking(s *Session, p mhfpacket.MHFPacket) {
 func handleMsgMhfRegistGuildCooking(s *Session, p mhfpacket.MHFPacket) {
 	pkt := p.(*mhfpacket.MsgMhfRegistGuildCooking)
 	membership, err := s.server.guildRepo.GetCharacterMembership(s.charID)
-	if err != nil || membership == nil || membership.CharID != s.charID || membership.IsApplicant {
+	if err != nil || membership == nil || membership.CharID != s.charID || membership.IsApplicant ||
+		(membership.ReturnType != 0 && !divaGuildSpecialHall(s, membership.GuildID, membership)) {
 		if err != nil {
 			s.logger.Error("Failed to get guild membership for cooking registration", zap.Error(err))
 		}

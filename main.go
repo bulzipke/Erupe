@@ -368,6 +368,11 @@ func main() {
 		logger.Fatal("SaveJournal configuration", zap.Error(err))
 	}
 	defer func() { _ = saveJournal.Close() }()
+	if integrity != nil {
+		// What clients report about their own PC goes to the server log and
+		// the save journal as it arrives, whether or not a save follows.
+		integrity.SetEnvironmentSink(channelserver.ClientEnvironmentSink(logger.Named("integrity"), saveJournal))
+	}
 
 	// Now start our server(s).
 

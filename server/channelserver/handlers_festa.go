@@ -299,7 +299,7 @@ func handleMsgMhfInfoFesta(s *Session, p mhfpacket.MHFPacket) {
 
 func festaCurrentGuild(s *Session) *Guild {
 	guild, err := s.server.guildRepo.GetByCharID(s.charID)
-	if err != nil || guild == nil {
+	if err != nil || guild == nil || guild.ReturnType != 0 {
 		return nil
 	}
 	applicant, err := s.server.guildRepo.HasApplication(guild.ID, s.charID)
@@ -427,7 +427,7 @@ func handleMsgMhfEnumerateFestaMember(s *Session, p mhfpacket.MHFPacket) {
 		return
 	}
 	guild, err := s.server.guildRepo.GetByCharID(s.charID)
-	if err != nil || guild == nil {
+	if err != nil || guild == nil || guild.ReturnType != 0 {
 		doAckSimpleFail(s, pkt.AckHandle, make([]byte, 4))
 		return
 	}

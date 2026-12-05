@@ -32,8 +32,10 @@ const (
 	// RecordVersion is written to every record so a reader can tell layouts
 	// apart after the format changes. Version 2 added server-written saves
 	// (kind "server"), item totals, and stopped counting the packets that
-	// accompany every save.
-	RecordVersion = 2
+	// accompany every save. Version 3 added lines that are not saves: client
+	// environment reports (kind "env", EnvRecord), written when they arrive
+	// instead of as events of the next save.
+	RecordVersion = 3
 	// DefaultByteBudget bounds the old+new bytes one record may carry.
 	DefaultByteBudget = 64 << 10
 
@@ -122,11 +124,25 @@ func (j *Journal) Enabled() bool {
 	return j != nil
 }
 
-// Write appends one record as a single line.
+// Write appends one save record as a single line.
 func (j *Journal) Write(rec *Record) error {
 	if j == nil || rec == nil {
 		return nil
 	}
+	return j.writeLine(rec)
+}
+
+// WriteEnv appends one environment report as a single line. It sets the
+// record's version and kind.
+func (j *Journal) WriteEnv(rec *EnvRecord) error {
+	if j == nil || rec == nil {
+		return nil
+	}
+	rec.V, rec.Kind = RecordVersion, "env"
+	return j.writeLine(rec)
+}
+
+func (j *Journal) writeLine(rec any) error {
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("encode save journal record: %w", err)
@@ -395,13 +411,32 @@ type Event struct {
 	Name    string `json:"name,omitempty"`
 	Frames  uint32 `json:"frames,omitempty"`
 	Cleared *bool  `json:"cleared,omitempty"`
-	// Environment fields, set for "env": what the client reported about its
-	// own PC with an integrity proof. Tools lists known memory editors it saw
-	// ("-" when none), Debugger a debugger on the game, and Span how many
-	// seconds back the report reaches (0 on the first report of a connection).
-	Tools    string `json:"tools,omitempty"`
-	Debugger bool   `json:"dbg,omitempty"`
-	Span     int64  `json:"span_s,omitempty"`
+}
+
+// EnvRecord is a journal line that is not a save: what a client reported
+// about its own PC with an integrity proof. The first report of each game run
+// is written, then only the reports that differ from the one before.
+type EnvRecord struct {
+	V      int    `json:"v"`
+	Time   string `json:"t"` // UTC, RFC 3339 with milliseconds
+	CharID uint32 `json:"char"`
+	Kind   string `json:"kind"` // "env"
+	Env    Env    `json:"env"`
+}
+
+// Env is the content of an environment report.
+type Env struct {
+	// Tools lists the known memory editors seen, "-" when none.
+	Tools string `json:"tools"`
+	// Debugger is a debugger attached to the game.
+	Debugger bool `json:"dbg,omitempty"`
+	// Looks is how many times the client looked since its previous report.
+	Looks uint8 `json:"looks"`
+	// Span is how many seconds back the report reaches: the time since the
+	// previous report of the same game run. 0 on its first report.
+	Span int64 `json:"span_s,omitempty"`
+	// First marks the first report of a game run.
+	First bool `json:"first,omitempty"`
 }
 
 // Activity accumulates one session's activity between saves. The zero value
