@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"erupe-ce/common/mhfitem"
+
 	"github.com/jmoiron/sqlx"
 )
 
@@ -71,4 +73,48 @@ func (r *StampRepository) SetMonthlyClaimed(charID uint32, monthlyType string, n
 		fmt.Sprintf("UPDATE stamps SET %s_claimed=$1 WHERE character_id=$2", monthlyType), now, charID,
 	)
 	return err
+}
+
+func (r *StampRepository) HasMonthlyCourseGift(userID uint32, courseID uint16, periodStart time.Time) (bool, error) {
+	var claimed bool
+	err := r.db.Get(&claimed, `SELECT EXISTS (
+		SELECT 1 FROM monthly_course_gift_claims WHERE user_id=$1 AND course_id=$2 AND period_start >= $3
+	)`, userID, courseID, periodStart)
+	return claimed, err
+}
+
+func (r *StampRepository) ClaimMonthlyCourseGift(userID, charID uint32, courseID, quantity uint16, periodStart time.Time) (bool, error) {
+	tx, err := r.db.Beginx()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// The account/course key serializes concurrent claims across characters and channels.
+	var accepted uint32
+	err = tx.Get(&accepted, `INSERT INTO monthly_course_gift_claims (user_id, course_id, period_start)
+		SELECT user_id, $2, $3 FROM characters WHERE id=$4 AND user_id=$1
+		ON CONFLICT (user_id, course_id) DO UPDATE SET period_start=EXCLUDED.period_start
+		WHERE monthly_course_gift_claims.period_start < EXCLUDED.period_start
+		RETURNING user_id`, userID, courseID, periodStart, charID)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("record monthly course gift claim: %w", err)
+	}
+
+	err = updateWarehouseItemData(tx, charID, giftWarehouseIndex, func(current []byte) ([]byte, error) {
+		return appendWarehouseItems(current,
+			mhfitem.MHFItemStack{Item: mhfitem.MHFItem{ItemID: 0x064D}, Quantity: quantity},
+			mhfitem.MHFItemStack{Item: mhfitem.MHFItem{ItemID: 0x076B}, Quantity: quantity},
+		)
+	})
+	if err != nil {
+		return false, fmt.Errorf("deposit monthly course gift: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }

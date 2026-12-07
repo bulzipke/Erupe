@@ -419,37 +419,24 @@ func handleMsgMhfOperateWarehouse(s *Session, p mhfpacket.MHFPacket) {
 }
 
 func addWarehouseItem(s *Session, item mhfitem.MHFItemStack) {
-	giftBox := warehouseGetItems(s, 10)
-	usedIDs := make(map[uint32]struct{}, len(giftBox))
-	for i := range giftBox {
-		usedIDs[giftBox[i].WarehouseID] = struct{}{}
-	}
-	item.WarehouseID = mhfitem.NewWarehouseID(usedIDs)
-	giftBox = append(giftBox, item)
-	if err := s.server.houseRepo.SetWarehouseItemData(s.charID, 10, mhfitem.SerializeWarehouseItems(giftBox)); err != nil {
+	err := s.server.houseRepo.UpdateWarehouseItemData(s.charID, giftWarehouseIndex, func(current []byte) ([]byte, error) {
+		return appendWarehouseItems(current, item)
+	})
+	if err != nil {
 		s.logger.Error("Failed to update warehouse gift box", zap.Error(err))
 	}
 }
 
 func warehouseGetItems(s *Session, index uint8) []mhfitem.MHFItemStack {
 	initializeWarehouse(s)
-	var items []mhfitem.MHFItemStack
 	if index > 10 {
-		return items
+		return nil
 	}
 	data, err := s.server.houseRepo.GetWarehouseItemData(s.charID, index)
 	if err != nil {
 		s.logger.Warn("Failed to load warehouse item data", zap.Error(err))
 	}
-	if len(data) > 0 {
-		box := byteframe.NewByteFrameFromBytes(data)
-		numStacks := box.ReadUint16()
-		box.ReadUint16() // Unused
-		for i := 0; i < int(numStacks); i++ {
-			items = append(items, mhfitem.ReadWarehouseItem(box))
-		}
-	}
-	return items
+	return mhfitem.DeserializeWarehouseItems(data)
 }
 
 func warehouseGetEquipment(s *Session, index uint8) []mhfitem.MHFEquipment {
@@ -505,10 +492,12 @@ func handleMsgMhfUpdateWarehouse(s *Session, p mhfpacket.MHFPacket) {
 	switch pkt.BoxType {
 	case 0:
 		boxTypeName = "items"
-		oldStacks := warehouseGetItems(s, pkt.BoxIndex)
-		newStacks := mhfitem.DiffItemStacks(oldStacks, pkt.UpdatedItems)
-		serialized := mhfitem.SerializeWarehouseItems(newStacks)
-		dataSize = len(serialized)
+		err = s.server.houseRepo.UpdateWarehouseItemData(s.charID, pkt.BoxIndex, func(current []byte) ([]byte, error) {
+			merged := mhfitem.DiffItemStacks(mhfitem.DeserializeWarehouseItems(current), pkt.UpdatedItems)
+			serialized := mhfitem.SerializeWarehouseItems(merged)
+			dataSize = len(serialized)
+			return serialized, nil
+		})
 
 		s.logger.Debug("Warehouse save request",
 			zap.Uint32("charID", s.charID),
@@ -518,7 +507,6 @@ func handleMsgMhfUpdateWarehouse(s *Session, p mhfpacket.MHFPacket) {
 			zap.Int("data_size", dataSize),
 		)
 
-		err = s.server.houseRepo.SetWarehouseItemData(s.charID, pkt.BoxIndex, serialized)
 		if err != nil {
 			s.logger.Error("Failed to update warehouse items",
 				zap.Error(err),

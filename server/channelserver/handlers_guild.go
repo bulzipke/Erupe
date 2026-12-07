@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"erupe-ce/common/byteframe"
+	"erupe-ce/common/mhfcourse"
 	"erupe-ce/common/mhfitem"
 	cfg "erupe-ce/config"
 
@@ -574,49 +575,74 @@ func handleMsgMhfSetGuildManageRight(s *Session, p mhfpacket.MHFPacket) {
 	doAckBufSucceed(s, pkt.AckHandle, make([]byte, 4))
 }
 
-// monthlyTypeString maps the packet's Type field to the DB column prefix.
-func monthlyTypeString(t uint8) string {
+func monthlyCourseGift(t uint8) (courseID, quantity uint16) {
 	switch t {
-	case 0:
-		return "monthly"
 	case 1:
-		return "monthly_hl"
+		return 27, 50 // HLRenewing
 	case 2:
-		return "monthly_ex"
+		return 28, 20 // EXRenewing
 	default:
-		return ""
+		return 0, 0
 	}
+}
+
+// monthlyCourseGiftPeriodStart takes the server's UTC+9 time and returns the most recent first-of-month noon.
+func monthlyCourseGiftPeriodStart(now time.Time) time.Time {
+	start := time.Date(now.Year(), now.Month(), 1, 12, 0, 0, 0, now.Location())
+	if now.Before(start) {
+		start = start.AddDate(0, -1, 0)
+	}
+	return start
 }
 
 func handleMsgMhfCheckMonthlyItem(s *Session, p mhfpacket.MHFPacket) {
 	pkt := p.(*mhfpacket.MsgMhfCheckMonthlyItem)
-
-	typeStr := monthlyTypeString(pkt.Type)
-	if typeStr == "" {
-		doAckSimpleSucceed(s, pkt.AckHandle, []byte{0x00, 0x00, 0x00, 0x00})
-		return
+	var response [4]byte
+	if pkt.Type == 0 {
+		claimed, err := s.server.stampRepo.GetMonthlyClaimed(s.charID, "monthly")
+		if err == nil && !claimed.Before(TimeMonthStart()) {
+			response[3] = 1
+		}
+	} else if courseID, _ := monthlyCourseGift(pkt.Type); courseID != 0 {
+		if !mhfcourse.CourseExists(courseID, s.courses) {
+			doAckSimpleFail(s, pkt.AckHandle, response[:])
+			return
+		}
+		claimed, err := s.server.stampRepo.HasMonthlyCourseGift(s.userID, courseID, monthlyCourseGiftPeriodStart(TimeAdjusted()))
+		if err != nil {
+			s.logger.Error("Failed to check monthly course gift", zap.Error(err))
+			doAckSimpleFail(s, pkt.AckHandle, response[:])
+			return
+		}
+		if claimed {
+			response[3] = 1
+		}
 	}
-
-	claimed, err := s.server.stampRepo.GetMonthlyClaimed(s.charID, typeStr)
-	if err != nil || claimed.Before(TimeMonthStart()) {
-		doAckSimpleSucceed(s, pkt.AckHandle, []byte{0x00, 0x00, 0x00, 0x00})
-		return
-	}
-
-	doAckSimpleSucceed(s, pkt.AckHandle, []byte{0x00, 0x00, 0x00, 0x01})
+	doAckSimpleSucceed(s, pkt.AckHandle, response[:])
 }
 
 func handleMsgMhfAcquireMonthlyItem(s *Session, p mhfpacket.MHFPacket) {
 	pkt := p.(*mhfpacket.MsgMhfAcquireMonthlyItem)
-
-	typeStr := monthlyTypeString(pkt.Unk0)
-	if typeStr != "" {
-		if err := s.server.stampRepo.SetMonthlyClaimed(s.charID, typeStr, TimeAdjusted()); err != nil {
+	var response [4]byte
+	if pkt.Unk0 == 0 {
+		if err := s.server.stampRepo.SetMonthlyClaimed(s.charID, "monthly", TimeAdjusted()); err != nil {
 			s.logger.Error("Failed to set monthly item claimed", zap.Error(err))
 		}
+	} else if courseID, quantity := monthlyCourseGift(pkt.Unk0); courseID != 0 {
+		if !mhfcourse.CourseExists(courseID, s.courses) {
+			doAckSimpleFail(s, pkt.AckHandle, response[:])
+			return
+		}
+		granted, err := s.server.stampRepo.ClaimMonthlyCourseGift(s.userID, s.charID, courseID, quantity, monthlyCourseGiftPeriodStart(TimeAdjusted()))
+		if err != nil {
+			s.logger.Error("Failed to claim monthly course gift", zap.Error(err))
+		}
+		if err != nil || !granted {
+			doAckSimpleFail(s, pkt.AckHandle, response[:])
+			return
+		}
 	}
-
-	doAckSimpleSucceed(s, pkt.AckHandle, make([]byte, 4))
+	doAckSimpleSucceed(s, pkt.AckHandle, response[:])
 }
 
 func handleMsgMhfEnumerateInvGuild(s *Session, p mhfpacket.MHFPacket) {

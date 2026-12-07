@@ -894,7 +894,7 @@ func TestCheckMonthlyItem_ClaimedLastMonth(t *testing.T) {
 	server.stampRepo = stampMock
 	session := createMockSession(1, server)
 
-	pkt := &mhfpacket.MsgMhfCheckMonthlyItem{AckHandle: 100, Type: 1}
+	pkt := &mhfpacket.MsgMhfCheckMonthlyItem{AckHandle: 100, Type: 0}
 	handleMsgMhfCheckMonthlyItem(session, pkt)
 
 	select {
@@ -1091,14 +1091,14 @@ func TestAcquireMonthlyItem_MarksAsClaimed(t *testing.T) {
 	server.stampRepo = stampMock
 	session := createMockSession(1, server)
 
-	pkt := &mhfpacket.MsgMhfAcquireMonthlyItem{AckHandle: 100, Unk0: 2}
+	pkt := &mhfpacket.MsgMhfAcquireMonthlyItem{AckHandle: 100, Unk0: 0}
 	handleMsgMhfAcquireMonthlyItem(session, pkt)
 
 	if !stampMock.monthlySetCalled {
 		t.Error("SetMonthlyClaimed should be called")
 	}
-	if stampMock.monthlySetType != "monthly_ex" {
-		t.Errorf("SetMonthlyClaimed type = %q, want %q", stampMock.monthlySetType, "monthly_ex")
+	if stampMock.monthlySetType != "monthly" {
+		t.Errorf("SetMonthlyClaimed type = %q, want %q", stampMock.monthlySetType, "monthly")
 	}
 
 	select {

@@ -2,6 +2,9 @@ package channelserver
 
 import (
 	"fmt"
+	"math"
+
+	"erupe-ce/common/mhfitem"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -96,15 +99,12 @@ func (r *HouseRepository) UpdateMission(charID uint32, data []byte) error {
 
 // Warehouse methods
 
+const initializeWarehouseSQL = `INSERT INTO warehouse (character_id) VALUES ($1) ON CONFLICT (character_id) DO NOTHING`
+
 // InitializeWarehouse ensures a warehouse row exists for the character.
 func (r *HouseRepository) InitializeWarehouse(charID uint32) error {
-	var t int
-	err := r.db.QueryRow(`SELECT character_id FROM warehouse WHERE character_id=$1`, charID).Scan(&t)
-	if err != nil {
-		_, err = r.db.Exec(`INSERT INTO warehouse (character_id) VALUES ($1)`, charID)
-		return err
-	}
-	return nil
+	_, err := r.db.Exec(initializeWarehouseSQL, charID)
+	return err
 }
 
 const warehouseNamesSQL = `
@@ -170,6 +170,53 @@ func (r *HouseRepository) GetWarehouseItemData(charID uint32, index uint8) ([]by
 func (r *HouseRepository) SetWarehouseItemData(charID uint32, index uint8, data []byte) error {
 	_, err := r.db.Exec(fmt.Sprintf(`UPDATE warehouse SET item%d=$1 WHERE character_id=$2`, index), data, charID)
 	return err
+}
+
+// UpdateWarehouseItemData applies a read-modify-write under the warehouse row lock.
+func (r *HouseRepository) UpdateWarehouseItemData(charID uint32, index uint8, update func([]byte) ([]byte, error)) error {
+	tx, err := r.db.Beginx()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := updateWarehouseItemData(tx, charID, index, update); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func updateWarehouseItemData(tx *sqlx.Tx, charID uint32, index uint8, update func([]byte) ([]byte, error)) error {
+	if _, err := tx.Exec(initializeWarehouseSQL, charID); err != nil {
+		return err
+	}
+	var current []byte
+	if err := tx.Get(&current, fmt.Sprintf(`SELECT item%d FROM warehouse WHERE character_id=$1 FOR UPDATE`, index), charID); err != nil {
+		return err
+	}
+	data, err := update(current)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(fmt.Sprintf(`UPDATE warehouse SET item%d=$1 WHERE character_id=$2`, index), data, charID)
+	return err
+}
+
+const giftWarehouseIndex = 10
+
+func appendWarehouseItems(current []byte, items ...mhfitem.MHFItemStack) ([]byte, error) {
+	stacks := mhfitem.DeserializeWarehouseItems(current)
+	if len(stacks)+len(items) > math.MaxUint16 {
+		return nil, fmt.Errorf("gift warehouse has no space for %d item stacks", len(items))
+	}
+	usedIDs := make(map[uint32]struct{}, len(stacks)+len(items))
+	for _, stack := range stacks {
+		usedIDs[stack.WarehouseID] = struct{}{}
+	}
+	for _, item := range items {
+		item.WarehouseID = mhfitem.NewWarehouseID(usedIDs)
+		stacks = append(stacks, item)
+	}
+	return mhfitem.SerializeWarehouseItems(stacks), nil
 }
 
 // GetWarehouseEquipData returns raw serialized equipment data for a warehouse box.

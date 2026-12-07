@@ -1037,10 +1037,12 @@ type mockStampRepoForItems struct {
 	yearlyErr      error
 
 	// Monthly item fields
-	monthlyClaimed    time.Time
-	monthlyClaimedErr error
-	monthlySetCalled  bool
-	monthlySetType    string
+	monthlyClaimed         time.Time
+	monthlyClaimedErr      error
+	monthlySetCalled       bool
+	monthlySetType         string
+	hasMonthlyCourseGift   func(uint32, uint16, time.Time) (bool, error)
+	claimMonthlyCourseGift func(uint32, uint32, uint16, uint16, time.Time) (bool, error)
 }
 
 func (m *mockStampRepoForItems) ClaimDaily(charID uint32, kind string, periodStart time.Time) (uint16, uint16, bool, error) {
@@ -1065,6 +1067,14 @@ func (m *mockStampRepoForItems) SetMonthlyClaimed(_ uint32, monthlyType string, 
 	return nil
 }
 
+func (m *mockStampRepoForItems) HasMonthlyCourseGift(userID uint32, courseID uint16, periodStart time.Time) (bool, error) {
+	return m.hasMonthlyCourseGift(userID, courseID, periodStart)
+}
+
+func (m *mockStampRepoForItems) ClaimMonthlyCourseGift(userID, charID uint32, courseID, quantity uint16, periodStart time.Time) (bool, error) {
+	return m.claimMonthlyCourseGift(userID, charID, courseID, quantity, periodStart)
+}
+
 // --- mockHouseRepoForItems ---
 
 type mockHouseRepoForItems struct {
@@ -1084,7 +1094,11 @@ func (m *mockHouseRepoForItems) GetWarehouseItemData(_ uint32, index uint8) ([]b
 	return m.warehouseItems[index], nil
 }
 
-func (m *mockHouseRepoForItems) SetWarehouseItemData(_ uint32, index uint8, data []byte) error {
+func (m *mockHouseRepoForItems) UpdateWarehouseItemData(_ uint32, index uint8, update func([]byte) ([]byte, error)) error {
+	data, err := update(m.warehouseItems[index])
+	if err != nil {
+		return err
+	}
 	m.setData[index] = data
 	return m.setErr
 }

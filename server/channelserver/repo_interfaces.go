@@ -379,7 +379,7 @@ type HouseRepo interface {
 	GetWarehouseNames(charID uint32) (itemNames, equipNames [10]string, err error)
 	RenameWarehouseBox(charID uint32, boxType uint8, boxIndex uint8, name string) error
 	GetWarehouseItemData(charID uint32, index uint8) ([]byte, error)
-	SetWarehouseItemData(charID uint32, index uint8, data []byte) error
+	UpdateWarehouseItemData(charID uint32, index uint8, update func([]byte) ([]byte, error)) error
 	GetWarehouseEquipData(charID uint32, index uint8) ([]byte, error)
 	SetWarehouseEquipData(charID uint32, index uint8, data []byte) error
 	GetTitles(charID uint32) ([]Title, error)
@@ -479,6 +479,8 @@ type StampRepo interface {
 	Exchange(charID uint32, stampType string) (total, redeemed uint16, err error)
 	GetMonthlyClaimed(charID uint32, monthlyType string) (time.Time, error)
 	SetMonthlyClaimed(charID uint32, monthlyType string, now time.Time) error
+	HasMonthlyCourseGift(userID uint32, courseID uint16, periodStart time.Time) (bool, error)
+	ClaimMonthlyCourseGift(userID, charID uint32, courseID, quantity uint16, periodStart time.Time) (bool, error)
 }
 
 // DistributionRepo defines the contract for distribution/event item data access.
