@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"erupe-ce/common/byteframe"
+	"erupe-ce/common/gametime"
 	"erupe-ce/common/stringsupport"
+	cfg "erupe-ce/config"
 	"erupe-ce/network/mhfpacket"
 	"github.com/jmoiron/sqlx"
 	"go.uber.org/zap"
@@ -24,6 +26,15 @@ const mezWalletCap = 9_999_999
 const mezLegacyWalletLimit = 25_000
 const mezWalletV3Limit = 45_000
 const mezMaxWeeklyGP = 150_000
+
+// mezDailyWindowOp asks for the MezFes event window in effect now. The client
+// learns the window only at login; a client that stays on past a ticket reset
+// adopts the new event with this reply. Its reply is MZW1, seconds until the
+// next event, then event ID, start, end, solo and group ticket allowances.
+const mezDailyWindowOp uint16 = 2
+
+// mezDailyWindowMarker in the login wallet reply advertises mezDailyWindowOp.
+const mezDailyWindowMarker = "MZD1"
 
 var errMezWalletFull = errors.New("insufficient room for the full MezFes reward")
 
@@ -180,6 +191,21 @@ func (s *Server) runMezSettlements() {
 	}
 }
 
+// mezDailyWindowReply uses the same window as the login responses, so a live
+// refresh and a fresh login always agree on the event ID.
+func mezDailyWindowReply(g cfg.GameplayOptions, now time.Time) []byte {
+	w := gametime.MezFesWindowAt(now, g.MezFesDuration, g.MezFesDailyReset, g.MezFesResetHour)
+	b := byteframe.NewByteFrame()
+	b.WriteUint32(0x4d5a5731) // MZW1
+	b.WriteUint32(uint32(max(1, int64(w.Next)-now.Unix())))
+	b.WriteUint32(w.ID)
+	b.WriteUint32(w.Start)
+	b.WriteUint32(w.End)
+	b.WriteUint32(g.MezFesSoloTickets)
+	b.WriteUint32(g.MezFesGroupTickets)
+	return b.Data()
+}
+
 // The initial balance can arrive before the first stage enables chat.
 func (s *Session) sendMezLoginNotice() {
 	if s.mezChatReady && len(s.mezLoginNotice) != 0 {
@@ -212,6 +238,10 @@ func handleMezWeekly(s *Session, p *mhfpacket.MsgMhfEnumerateItem) {
 		walletRoom = int(op - 0x8000)
 	}
 	confirm := weeklyOp && op == 1
+	if weeklyOp && op == mezDailyWindowOp {
+		doAckBufSucceed(s, p.AckHandle, mezDailyWindowReply(s.server.erupeConfig.GameplayOptions, time.Now()))
+		return
+	}
 	b.WriteUint32(0x4d5a5731) // MZW1
 	b.WriteUint32(uint32(start.Add(mezWeek).Unix() - now.Unix()))
 	var err error

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"erupe-ce/common/gametime"
 	"erupe-ce/common/stringsupport"
 	cfg "erupe-ce/config"
 	"erupe-ce/network/mhfpacket"
@@ -34,6 +35,51 @@ func TestMezWeeklyNoonAndNotices(t *testing.T) {
 	if lines, _ := mezAwardNotice(nil); len(lines) != 0 {
 		t.Fatal(lines)
 	}
+}
+
+func TestMezDailyWindowReply(t *testing.T) {
+	jst := time.FixedZone("JST", 9*60*60)
+	g := cfg.GameplayOptions{MezFesDuration: 172800, MezFesDailyReset: true, MezFesResetHour: 12,
+		MezFesSoloTickets: 5, MezFesGroupTickets: 1}
+	for _, tc := range []struct {
+		name         string
+		now, eventAt time.Time
+		wait         uint32
+	}{
+		{"before noon keeps yesterday", time.Date(2026, 12, 9, 11, 59, 30, 0, jst), time.Date(2026, 12, 8, 12, 0, 0, 0, jst), 30},
+		{"noon starts today", time.Date(2026, 12, 9, 12, 0, 0, 0, jst), time.Date(2026, 12, 9, 12, 0, 0, 0, jst), 86400},
+		{"last second still waits one", time.Date(2026, 12, 10, 11, 59, 59, 999_000_000, jst), time.Date(2026, 12, 9, 12, 0, 0, 0, jst), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := mezDailyWindowReply(g, tc.now)
+			u := func(i int) uint32 { return binary.BigEndian.Uint32(b[i:]) }
+			id := uint32(tc.eventAt.Unix())
+			if len(b) != 28 || string(b[:4]) != "MZW1" || u(4) != tc.wait || u(8) != id || u(12) != id ||
+				u(16) != id+7*86400 || u(20) != 5 || u(24) != 1 {
+				t.Fatalf("reply %x", b)
+			}
+			// The live refresh must agree with what a fresh login would send.
+			if w := gametimeWindow(g, tc.now); w.ID != id {
+				t.Fatalf("login window %d, reply %d", w.ID, id)
+			}
+		})
+	}
+
+	server := createMockServer()
+	server.erupeConfig.GameplayOptions = g
+	s := createMockSession(1, server)
+	handleMezWeekly(s, &mhfpacket.MsgMhfEnumerateItem{AckHandle: 9, CampaignID: mezWeeklyRequest | uint32(mezDailyWindowOp)})
+	if data := assertMercenaryAck(t, s, 0).AckData; len(data) != 28 || string(data[:4]) != "MZW1" {
+		t.Fatalf("window op %x", data)
+	}
+	// The window is read-only and never confirms or credits a weekly award.
+	if s.mezUnseenGP != 0 || len(s.mezNotice) != 0 {
+		t.Fatal("window request touched the weekly receipt")
+	}
+}
+
+func gametimeWindow(g cfg.GameplayOptions, now time.Time) gametime.MezFesWindow {
+	return gametime.MezFesWindowAt(now, g.MezFesDuration, g.MezFesDailyReset, g.MezFesResetHour)
 }
 
 func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
@@ -160,7 +206,7 @@ func TestMezWeeklyBoothAndWalletPackets(t *testing.T) {
 	login := func() {
 		handleMsgMhfReadMercenaryW(offline, &mhfpacket.MsgMhfReadMercenaryW{})
 		data := assertMercenaryAck(t, offline, 0).AckData
-		if len(data) < 28 || !bytes.HasSuffix(data, []byte("MZW4MZW3MZW2MZW1RAP1RGE1")) || binary.BigEndian.Uint32(data[len(data)-28:]) != 7000 {
+		if len(data) < 32 || !bytes.HasSuffix(data, []byte("MZD1MZW4MZW3MZW2MZW1RAP1RGE1")) || binary.BigEndian.Uint32(data[len(data)-32:]) != 7000 {
 			t.Fatalf("login wallet %x", data)
 		}
 	}

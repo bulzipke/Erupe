@@ -359,6 +359,11 @@ func handleMsgMhfReadMercenaryW(s *Session, p mhfpacket.MHFPacket) {
 			}
 			bf.WriteUint32(uint32(gcp))
 			// Preserve the native wallet and the existing terminal Rasta markers.
+			// The live MezFes window refresh is advertised only with every
+			// later marker, which a supporting client matches as one suffix.
+			if s.mezWalletLoaded && len(bf.Data())+28 <= 0x400 {
+				bf.WriteBytes([]byte(mezDailyWindowMarker))
+			}
 			if s.mezWalletLoaded && len(bf.Data())+24 <= 0x400 {
 				bf.WriteBytes([]byte("MZW4"))
 			}

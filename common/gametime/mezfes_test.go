@@ -31,6 +31,12 @@ func TestMezFesWindowDailyNoon(t *testing.T) {
 			if w.End != uint32(tt.want.Add(7*24*time.Hour).Unix()) {
 				t.Fatalf("End = %d, want start+7d", w.End)
 			}
+			if w.Next != uint32(tt.want.Add(24*time.Hour).Unix()) {
+				t.Fatalf("Next = %d, want the following noon", w.Next)
+			}
+			if got := MezFesWindowAt(time.Unix(int64(w.Next), 0), 604800, true, 12); got.ID != w.Next {
+				t.Fatalf("window at Next has ID %d, want %d", got.ID, w.Next)
+			}
 		})
 	}
 }
@@ -56,7 +62,7 @@ func TestMezFesWindowWeeklyLegacy(t *testing.T) {
 		MezFesWindowAt(now, 172800, true, 24), // invalid hour falls back
 		MezFesWindowAt(now, 172800, true, -1),
 	} {
-		if w.ID != uint32(monday.Unix()) || w.End != uint32(next.Unix()) ||
+		if w.ID != uint32(monday.Unix()) || w.End != uint32(next.Unix()) || w.Next != uint32(next.Unix()) ||
 			w.Start != uint32(next.Add(-48*time.Hour).Unix()) {
 			t.Fatalf("weekly window = %+v", w)
 		}
