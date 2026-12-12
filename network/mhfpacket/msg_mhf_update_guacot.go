@@ -2,18 +2,37 @@ package mhfpacket
 
 import (
 	"errors"
+	"fmt"
+
 	"erupe-ce/common/byteframe"
 	"erupe-ce/network"
 	"erupe-ce/network/clientctx"
-	"fmt"
+)
+
+const (
+	MaxGoocooSlots        = 5
+	GoocooEntryHeaderSize = 4 + 22*2 + 2*4 + 1 // index, fields, name length
 )
 
 // Goocoo represents a single Goocoo (guacot) companion entry in an update packet.
 type Goocoo struct {
 	Index uint32
-	Data1 []int16
-	Data2 []uint32
+	Data1 [22]int16
+	Data2 [2]uint32
 	Name  []byte
+}
+
+// WriteEntry writes the record shared by UPDATE_GUACOT and both garden lists.
+func (g *Goocoo) WriteEntry(bf *byteframe.ByteFrame) {
+	bf.WriteUint32(g.Index)
+	for _, value := range g.Data1 {
+		bf.WriteInt16(value)
+	}
+	for _, value := range g.Data2 {
+		bf.WriteUint32(value)
+	}
+	bf.WriteUint8(uint8(len(g.Name)))
+	bf.WriteBytes(g.Name)
 }
 
 // MsgMhfUpdateGuacot represents the MSG_MHF_UPDATE_GUACOT
@@ -36,12 +55,10 @@ func (m *MsgMhfUpdateGuacot) Parse(bf *byteframe.ByteFrame, ctx *clientctx.Clien
 	if err := bf.Err(); err != nil {
 		return err
 	}
-	const maxGoocooSlots = 5
-	if m.EntryCount > maxGoocooSlots {
-		return fmt.Errorf("goocoo count %d exceeds slot count %d", m.EntryCount, maxGoocooSlots)
+	if m.EntryCount > MaxGoocooSlots {
+		return fmt.Errorf("goocoo count %d exceeds slot count %d", m.EntryCount, MaxGoocooSlots)
 	}
-	const minimumGoocooEntrySize = 57
-	available := len(bf.DataFromCurrent()) / minimumGoocooEntrySize
+	available := len(bf.DataFromCurrent()) / GoocooEntryHeaderSize
 	if int(m.EntryCount) > available {
 		return fmt.Errorf("goocoo count %d exceeds %d available entries", m.EntryCount, available)
 	}
@@ -49,11 +66,11 @@ func (m *MsgMhfUpdateGuacot) Parse(bf *byteframe.ByteFrame, ctx *clientctx.Clien
 	for i := 0; i < int(m.EntryCount); i++ {
 		var temp Goocoo
 		temp.Index = bf.ReadUint32()
-		for j := 0; j < 22; j++ {
-			temp.Data1 = append(temp.Data1, bf.ReadInt16())
+		for j := range temp.Data1 {
+			temp.Data1[j] = bf.ReadInt16()
 		}
-		for j := 0; j < 2; j++ {
-			temp.Data2 = append(temp.Data2, bf.ReadUint32())
+		for j := range temp.Data2 {
+			temp.Data2[j] = bf.ReadUint32()
 		}
 		temp.Name = bf.ReadBytes(uint(bf.ReadUint8()))
 		m.Goocoos = append(m.Goocoos, temp)

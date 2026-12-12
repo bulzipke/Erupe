@@ -10,31 +10,32 @@ import (
 	"github.com/lib/pq"
 )
 
-// A completed day's wins can close a color to new choices and contributions.
-func checkDivaBeadLevelTx(tx *sqlx.Tx, eventID uint32, color int, now time.Time) error {
+// A cap closes a valid color to selection and voting. Keep it distinct from
+// a missing or invalid bead, which must also reject personal point submissions.
+func divaBeadCappedTx(tx *sqlx.Tx, eventID uint32, color int, now time.Time) (bool, error) {
 	var event DivaEvent
 	if err := tx.Get(&event, `SELECT EXTRACT(epoch FROM start_time)::bigint start_time,diva_continuous
 		FROM events WHERE id=$1 AND event_type='diva'`, eventID); err != nil {
-		return err
+		return false, err
 	}
 	if !event.Continuous {
-		return nil
+		return false, nil
 	}
 	round, err := divaEventBeadsTx(tx, eventID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if color < 1 || color > len(round.Effects) {
-		return errDivaBeadLocked
+		return false, errDivaBeadLocked
 	}
 	bead, valid := divaBeadDefinitionFor(int(round.Effects[color-1]))
 	if !valid {
-		return errDivaBeadLocked
+		return false, errDivaBeadLocked
 	}
 	firstDay := divaNoon(event.phaseTime(0))
 	colors, err := getDivaWinningColors(context.Background(), tx, eventID, firstDay, divaNoon(now))
 	if err != nil {
-		return err
+		return false, err
 	}
 	wins := 0
 	for _, winner := range colors {
@@ -42,10 +43,7 @@ func checkDivaBeadLevelTx(tx *sqlx.Tx, eventID uint32, color int, now time.Time)
 			wins++
 		}
 	}
-	if wins >= bead.MaxLevel {
-		return errDivaBeadLocked
-	}
-	return nil
+	return wins >= bead.MaxLevel, nil
 }
 
 // GetDashboardDivaBeadLevels only reads the immutable slot selection and the

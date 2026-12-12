@@ -206,11 +206,10 @@ func handleMsgMhfLoadHouse(s *Session, p mhfpacket.MHFPacket) {
 		bf.WriteBytes(houseFurniture)
 	case 10: // Garden
 		bf.WriteBytes(garden)
-		goocoos := getGoocooData(s, pkt.CharID)
-		bf.WriteUint16(uint16(len(goocoos)))
-		bf.WriteUint16(0)
-		for _, goocoo := range goocoos {
-			bf.WriteBytes(goocoo)
+		if err := writeGoocooList(s, pkt.CharID, bf); err != nil {
+			s.logger.Error("Failed to load garden goocoo slots", zap.Uint32("charID", pkt.CharID), zap.Error(err))
+			doAckSimpleFail(s, pkt.AckHandle, make([]byte, 4))
+			return
 		}
 	}
 	if len(bf.Data()) == 0 {

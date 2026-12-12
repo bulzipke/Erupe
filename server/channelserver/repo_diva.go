@@ -110,8 +110,12 @@ func (r *DivaRepository) AssignBead(characterID, eventID uint32, beadIndex int, 
 	if err = tx.Get(&id, "SELECT id FROM characters WHERE id=$1 FOR UPDATE", characterID); err != nil {
 		return err
 	}
-	if err = checkDivaBeadLevelTx(tx, eventID, beadIndex, now); err != nil {
+	capped, err := divaBeadCappedTx(tx, eventID, beadIndex, now)
+	if err != nil {
 		return err
+	}
+	if capped {
+		return errDivaBeadLocked
 	}
 	day := divaNoon(now)
 	choice, err := loadDivaChoice(tx, characterID, eventID, day)

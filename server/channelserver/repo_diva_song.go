@@ -145,8 +145,16 @@ func (r *DivaRepository) RecordDivaPoints(charID, eventID, questPoints, bonusPoi
 	if color == 0 {
 		return errDivaBeadUnselected
 	}
-	if err = checkDivaBeadLevelTx(tx, eventID, color, now); err != nil {
+	capped, err := divaBeadCappedTx(tx, eventID, color, now)
+	if err != nil {
 		return err
+	}
+	// ZZ can submit earned points after the carried bead caps at noon.
+	// Index 0 records the hunter's score and day without voting for a color
+	// or contributing to song goals. Keep the actual choice for MyPoint and
+	// the hunter's remaining change right.
+	if capped {
+		color = 0
 	}
 	_, err = tx.Exec(`INSERT INTO diva_song_choices(char_id,event_id,day_start,first_color,second_color)
 		VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, charID, eventID, day, choice.First, choice.Second)
@@ -166,10 +174,12 @@ func (r *DivaRepository) RecordDivaPoints(charID, eventID, questPoints, bonusPoi
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("INSERT INTO diva_beads_points(character_id,bead_index,points,timestamp) VALUES($1,$2,$3,$4)",
-		charID, color, int64(questPoints)+int64(bonusPoints), now)
-	if err != nil {
-		return err
+	if !capped {
+		_, err = tx.Exec("INSERT INTO diva_beads_points(character_id,bead_index,points,timestamp) VALUES($1,$2,$3,$4)",
+			charID, color, int64(questPoints)+int64(bonusPoints), now)
+		if err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

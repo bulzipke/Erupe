@@ -540,10 +540,10 @@ type CafeRepo interface {
 
 // GoocooRepo defines the contract for goocoo (pet) data access.
 type GoocooRepo interface {
-	EnsureExists(charID uint32) error
-	GetSlot(charID uint32, slot uint32) ([]byte, error)
-	ClearSlot(charID uint32, slot uint32) error
-	SaveSlot(charID uint32, slot uint32, data []byte) error
+	LoadSlots(charID uint32) (GoocooSlots, error)
+	// UpdateSlots applies one packet atomically. A nil value clears the
+	// specified slot, and omitted slots retain their current value.
+	UpdateSlots(charID uint32, changes map[uint32][]byte) error
 }
 
 // DivaPrize represents a single reward milestone for the personal or guild track.

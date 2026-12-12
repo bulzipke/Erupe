@@ -275,28 +275,17 @@ func TestGoocooStruct_Data1Size(t *testing.T) {
 }
 
 func TestGoocooSerialization_Roundtrip(t *testing.T) {
-	// Simulate what handleMsgMhfUpdateGuacot does when saving to DB
 	goocoo := Goocoo{
 		Index: 1,
-		Data1: make([]int16, 22),
-		Data2: []uint32{0x1234, 0x5678},
+		Data2: [2]uint32{0x1234, 0x5678},
 		Name:  []byte("MyPoogie"),
 	}
 	goocoo.Data1[0] = 5    // outfit type (non-zero = exists)
 	goocoo.Data1[1] = 100  // some appearance data
 	goocoo.Data1[21] = -50 // test negative int16
 
-	// Serialize (matches handler logic)
 	bf := byteframe.NewByteFrame()
-	bf.WriteUint32(goocoo.Index)
-	for i := range goocoo.Data1 {
-		bf.WriteInt16(goocoo.Data1[i])
-	}
-	for i := range goocoo.Data2 {
-		bf.WriteUint32(goocoo.Data2[i])
-	}
-	bf.WriteUint8(uint8(len(goocoo.Name)))
-	bf.WriteBytes(goocoo.Name)
+	goocoo.WriteEntry(bf)
 
 	// Deserialize and verify
 	data := bf.Data()

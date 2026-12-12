@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	cfg "erupe-ce/config"
 	"erupe-ce/network/mhfpacket"
 	"github.com/jmoiron/sqlx"
 )
@@ -203,6 +204,93 @@ func TestHandleMsgMhfAddUdPointOutsidePrayer(t *testing.T) {
 	}
 }
 
+// The first five published colors were 2,2,1,1,1. On day six the client
+// still submits points for the carried color before the hunter switches.
+func TestRepoDivaDailyRewardAfterBeadCaps(t *testing.T) {
+	repo, db := setupDivaRepo(t)
+	char := CreateTestCharacter(t, db, CreateTestUser(t, db, "daily_cap"), "DailyCap")
+	if _, err := db.Exec("UPDATE characters SET gr=1 WHERE id=$1", char); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO diva_beads(type) VALUES(18),(4),(25),(17)"); err != nil {
+		t.Fatal(err)
+	}
+	start := divaNoon(TimeAdjusted()).AddDate(0, 0, -5)
+	event := DivaEvent{StartTime: uint32(start.Unix()), Continuous: true}
+	if err := db.QueryRow("INSERT INTO events(event_type,start_time,diva_continuous) VALUES('diva',$1,true) RETURNING id", start).Scan(&event.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i, color := range []int{2, 2, 1, 1, 1} {
+		at := start.AddDate(0, 0, i)
+		if err := repo.AssignBead(char, event.ID, color, at); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.RecordDivaPoints(char, event.ID, 10, 0, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := createMockServer()
+	srv.erupeConfig.RealClientMode = cfg.ZZ
+	srv.erupeConfig.DebugOptions.DivaOverride = -1
+	srv.divaRepo = &divaSongGoalTestRepo{DivaRepository: repo, event: event}
+	s := createMockSession(char, srv)
+	query := func() []byte {
+		t.Helper()
+		handleMsgMhfAcquireUdItem(s, &mhfpacket.MsgMhfAcquireUdItem{AckHandle: 1, Unk0: 1, RewardType: 0})
+		ack := readAck(t, s)
+		if ack.ErrorCode != 0 || len(ack.Payload) < 2 {
+			t.Fatalf("daily query failed: %+v", ack)
+		}
+		return ack.Payload
+	}
+	if p := query(); p[1] != 9 {
+		t.Fatalf("expected nine rows through day 5, got %x", p)
+	}
+	if _, err := db.Exec("UPDATE diva_reward_receipts SET claimed_at=now() WHERE char_id=$1 AND event_id=$2 AND reward_type=0", char, event.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Replay the two quest totals from the report, including the separate bonus.
+	for _, submission := range [][2]uint32{{500, 0}, {500, 0}, {500, 0}, {500, 0}, {500, 0}, {1040, 500}, {1040, 500}} {
+		handleMsgMhfAddUdPoint(s, &mhfpacket.MsgMhfAddUdPoint{AckHandle: 2, QuestPoints: submission[0], BonusPoints: submission[1]})
+		if ack := readAck(t, s); ack.ErrorCode != 0 {
+			t.Fatalf("quest rejected on day 6: %+v", ack)
+		}
+	}
+	handleMsgMhfGetUdMyPoint(s, &mhfpacket.MsgMhfGetUdMyPoint{AckHandle: 3})
+	ack := readAck(t, s)
+	const daySix = 1 + 5*18
+	if ack.ErrorCode != 0 || len(ack.Payload) != 145 || ack.Payload[daySix] != 1 ||
+		binary.BigEndian.Uint32(ack.Payload[daySix+1:]) != 4580 ||
+		binary.BigEndian.Uint32(ack.Payload[daySix+5:]) != 1000 || ack.Payload[daySix+9] != 0 {
+		t.Fatalf("client did not receive day-6 score and unused change right: %x", ack.Payload)
+	}
+	p := query()
+	if len(p) != 11 || p[1] != 1 || p[6] != 7 || binary.BigEndian.Uint16(p[7:]) != 0x1ff3 || binary.BigEndian.Uint16(p[9:]) != 1 {
+		t.Fatalf("expected only one day-6 crystal, got %x", p)
+	}
+	id := binary.BigEndian.Uint32(p[2:])
+	tx := db.MustBegin()
+	defer func() { _ = tx.Rollback() }()
+	if err := commitDivaRewardReceipts(tx, char, []uint32{id}, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if p := query(); len(p) != 2 || p[1] != 0 {
+		t.Fatalf("claimed crystal offered again: %x", p)
+	}
+	progress, err := repo.GetDivaRewardProgress(char, event.ID, start, event.phaseTime(1))
+	if err != nil || progress.ParticipationDays != 6 || progress.Points != 50+4580+1000 {
+		t.Fatalf("wrong participation or personal points: %+v %v", progress, err)
+	}
+	colors, err := repo.GetDivaWinningColors(event.ID, start, start.AddDate(0, 0, 6))
+	if err != nil || !slices.Equal(colors, []byte{2, 2, 1, 1, 1, 0, 0, 0}) {
+		t.Fatalf("capped color won again: %v %v", colors, err)
+	}
+}
+
 func TestRepoDivaBeadAtMaxLevelClosesAtNoon(t *testing.T) {
 	repo, db := setupDivaRepo(t)
 	start := rotationMondayNoon(divaTestTime(21, 12, 0))
@@ -226,14 +314,23 @@ func TestRepoDivaBeadAtMaxLevelClosesAtNoon(t *testing.T) {
 	if err := repo.AssignBead(char, event.ID, 1, fourthDay); !errors.Is(err, errDivaBeadLocked) {
 		t.Fatalf("red could be selected after reaching level 3: %v", err)
 	}
-	if err := repo.RecordDivaPoints(char, event.ID, 500, 0, fourthDay); !errors.Is(err, errDivaBeadLocked) {
-		t.Fatalf("stale red choice still received points: %v", err)
+	if err := repo.RecordDivaPoints(char, event.ID, 500, 0, fourthDay); err != nil {
+		t.Fatalf("capped choice blocked personal score: %v", err)
 	}
 	if err := repo.AssignBead(char, event.ID, 4, fourthDay); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.RecordDivaPoints(char, event.ID, 20, 0, fourthDay); err != nil {
 		t.Fatal(err)
+	}
+	days, err := repo.GetDivaDays(char, event.ID, start)
+	if err != nil || len(days) != 4 || days[3].Color != 1 || days[3].Quest != 500 ||
+		days[3].SecondColor != 4 || days[3].SecondQuest != 20 {
+		t.Fatalf("wrong daily points before/after switching: %+v %v", days, err)
+	}
+	votes, err := repo.GetCharacterBeadPoints(char)
+	if err != nil || len(votes) != 2 || votes[1] != 30 || votes[4] != 20 {
+		t.Fatalf("capped contribution leaked into bead totals: %+v %v", votes, err)
 	}
 	colors, err := repo.GetDivaWinningColors(event.ID, start, fourthDay.Add(24*time.Hour))
 	if err != nil || !slices.Equal(colors, []byte{1, 1, 1, 4, 0, 0, 0, 0}) {

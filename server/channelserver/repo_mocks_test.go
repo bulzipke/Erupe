@@ -365,39 +365,29 @@ func (m *mockCharacterRepo) LoadBackupsByRecency(_ uint32) ([]SavedataBackup, er
 // --- mockGoocooRepo ---
 
 type mockGoocooRepo struct {
-	slots        map[uint32][]byte
-	ensureCalled bool
-	clearCalled  []uint32
-	savedSlots   map[uint32][]byte
+	slots              GoocooSlots
+	loadErr, updateErr error
+	loadedID           uint32
+	updates            int
 }
 
 func newMockGoocooRepo() *mockGoocooRepo {
-	return &mockGoocooRepo{
-		slots:      make(map[uint32][]byte),
-		savedSlots: make(map[uint32][]byte),
+	return &mockGoocooRepo{}
+}
+
+func (m *mockGoocooRepo) LoadSlots(cid uint32) (GoocooSlots, error) {
+	m.loadedID = cid
+	return m.slots, m.loadErr
+}
+
+func (m *mockGoocooRepo) UpdateSlots(_ uint32, changes map[uint32][]byte) error {
+	m.updates++
+	if m.updateErr != nil {
+		return m.updateErr
 	}
-}
-
-func (m *mockGoocooRepo) EnsureExists(_ uint32) error {
-	m.ensureCalled = true
-	return nil
-}
-
-func (m *mockGoocooRepo) GetSlot(_ uint32, slot uint32) ([]byte, error) {
-	if data, ok := m.slots[slot]; ok {
-		return data, nil
+	for index, data := range changes {
+		m.slots[index] = data
 	}
-	return nil, nil
-}
-
-func (m *mockGoocooRepo) ClearSlot(_ uint32, slot uint32) error {
-	m.clearCalled = append(m.clearCalled, slot)
-	delete(m.slots, slot)
-	return nil
-}
-
-func (m *mockGoocooRepo) SaveSlot(_ uint32, slot uint32, data []byte) error {
-	m.savedSlots[slot] = data
 	return nil
 }
 
